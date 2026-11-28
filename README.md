@@ -1,6 +1,6 @@
 # self-clip
 
-面向测试人员的 Windows 桌面剪贴板面板。复制的文字会进入最近历史；条目可搜索、编辑、固定、遮挡敏感值，并拖到目标页面。第一阶段只支持 Windows 11。
+面向测试人员的 Windows 桌面剪贴板面板。复制的文字会进入最近历史；条目可搜索、编辑、固定、遮挡敏感值，并拖到目标页面。目前面向 Windows 10 22H2 及 Windows 11。
 
 ## 功能
 
@@ -13,9 +13,17 @@
 
 Windows WebView2 的 HTML5 拖放要求在 Tauri 配置中关闭 `dragDropEnabled`；Tauri 配置已设为 `false`。这会让前端 HTML5 拖放处理生效。目标网页可以限制或接管 drop，因此不保证每个网站、控件或受控组件都会填入文字。参考 [Tauri 配置](https://v2.tauri.app/reference/config/) 和 [WebView2 拖放说明](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/overview-features-apis?tabs=dotnetcsharp)。
 
+## 界面预览
+
+以下图片来自当前代码的本地浏览器预览。渐变底图用于展示透明面板；Windows 桌面窗口中的系统级背景模糊以实际运行效果为准。
+
+![self-clip 主面板预览](docs/images/self-clip-preview.png)
+
+![收起到托盘与直接关闭确认框预览](docs/images/tray-confirmation-preview.png)
+
 ## Windows 开发环境
 
-- Windows 11 x64。
+- Windows 10 22H2 或 Windows 11 x64。
 - Node.js 18 或更高版本、Corepack、pnpm 9 或更高版本。
 - Rust stable 的 MSVC 工具链，以及 Visual Studio Build Tools 的 C++ 桌面开发组件。
 - Microsoft Edge WebView2 Evergreen Runtime。

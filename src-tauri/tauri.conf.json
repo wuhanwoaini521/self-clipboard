@@ -22,7 +22,7 @@
         "visible": true,
         "transparent": true,
         "windowEffects": {
-          "effects": ["acrylic"]
+          "effects": ["blur"]
         },
         "resizable": true,
         "decorations": false,

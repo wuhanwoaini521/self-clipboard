@@ -420,6 +420,11 @@ function App(): JSX.Element {
     if (detailRevealTimerRef.current !== undefined) window.clearTimeout(detailRevealTimerRef.current)
   }
 
+  function quitApp(): void {
+    if (desktop) void invoke('exit_app').catch(() => showToast('退出应用失败。'))
+    else closeDialog()
+  }
+
   function toggleDetailVisibility(): void {
     const next = !detailVisible
     setDetailVisible(next)
@@ -530,12 +535,12 @@ function App(): JSX.Element {
     <div className={`app-shell${collapsed ? ' is-collapsed' : ''}`}>
       <header className="topbar">
         <div className="brand-area">
-          <div className="window-drag-handle" data-tauri-drag-region title="拖动此处移动窗口" aria-hidden="true">
+          <div className="window-drag-handle" title="拖动此处移动窗口" aria-hidden="true">
             <GripVertical size={16} />
           </div>
-          <div className="brand-copy" data-tauri-drag-region>
-            <strong data-tauri-drag-region>self-clip</strong>
-            <span data-tauri-drag-region>测试文本面板</span>
+          <div className="brand-copy">
+            <strong>self-clip</strong>
+            <span>测试文本面板</span>
           </div>
         </div>
         <nav className="toolbar" aria-label="窗口与监听设置">
@@ -663,10 +668,10 @@ function App(): JSX.Element {
         <ConfirmDialog title="清空普通历史？" description={`将删除 ${history.length} 条普通历史。常用固定条目不会改变。此操作无法撤销。`} cancelLabel="保留历史" confirmLabel="清空历史" onCancel={closeDialog} onConfirm={() => { setHistory([]); setPairingTarget((current) => current?.section === 'history' ? null : current); closeDialog(); showToast('普通历史已清空。') }} />
       )}
       {dialog?.kind === 'hide' && (
-        <ConfirmDialog title="收起到系统托盘？" description="收起后 self-clip 会继续在后台运行。使用托盘菜单可以重新打开面板或退出程序。" cancelLabel="继续使用" confirmLabel="收起到托盘" onCancel={closeDialog} onConfirm={() => { closeDialog(); if (desktop) void getCurrentWindow().hide().catch(() => showToast('收起失败，请从系统托盘重试。')) }} />
+        <ConfirmDialog title="收起到系统托盘？" description="收起后 self-clip 会继续在后台运行。直接关闭会退出应用并清除普通历史，固定条目会保留。" cancelLabel="继续使用" extraAction={{ label: '直接关闭', onClick: quitApp }} confirmLabel="收起到托盘" onCancel={closeDialog} onConfirm={() => { closeDialog(); if (desktop) void getCurrentWindow().hide().catch(() => showToast('收起失败，请从系统托盘重试。')) }} />
       )}
       {dialog?.kind === 'exit' && (
-        <ConfirmDialog title="退出 self-clip？" description="退出后普通历史将清除；固定条目会保留。" cancelLabel="继续使用" confirmLabel="退出应用" onCancel={closeDialog} onConfirm={() => { if (desktop) void invoke('exit_app').catch(() => showToast('退出应用失败。')); else closeDialog() }} />
+        <ConfirmDialog title="退出 self-clip？" description="退出后普通历史将清除；固定条目会保留。" cancelLabel="继续使用" confirmLabel="退出应用" onCancel={closeDialog} onConfirm={quitApp} />
       )}
       {dialog?.kind === 'help' && (
         <Modal title="使用说明与限制" onClose={closeDialog}>
@@ -767,15 +772,16 @@ interface ConfirmDialogProps {
   title: string
   description: string
   cancelLabel: string
+  extraAction?: { label: string; onClick: () => void }
   confirmLabel: string
   onCancel: () => void
   onConfirm: () => void
 }
 
-function ConfirmDialog({ title, description, cancelLabel, confirmLabel, onCancel, onConfirm }: ConfirmDialogProps): JSX.Element {
+function ConfirmDialog({ title, description, cancelLabel, extraAction, confirmLabel, onCancel, onConfirm }: ConfirmDialogProps): JSX.Element {
   return <Modal title={title} onClose={onCancel}>
     <div className="confirm-copy"><span className="confirm-icon"><AlertCircle size={18} /></span><p>{description}</p></div>
-    <div className="dialog-actions"><button className="button-secondary" onClick={onCancel}>{cancelLabel}</button><button className="button-primary" onClick={onConfirm}>{confirmLabel}</button></div>
+    <div className="dialog-actions"><button className="button-secondary" onClick={onCancel}>{cancelLabel}</button>{extraAction && <button className="button-danger" onClick={extraAction.onClick}>{extraAction.label}</button>}<button className="button-primary" onClick={onConfirm}>{confirmLabel}</button></div>
   </Modal>
 }
 
