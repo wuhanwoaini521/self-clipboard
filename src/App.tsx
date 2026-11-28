@@ -528,7 +528,6 @@ function App(): JSX.Element {
         setHistory(next)
       }
       setPairingTarget(null)
-      showToast('已交换并排条目的左右位置。')
       return
     }
     if (position === 'left' || position === 'right') {
