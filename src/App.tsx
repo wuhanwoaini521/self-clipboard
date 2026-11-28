@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { DragEvent, FormEvent, JSX, KeyboardEvent, MouseEvent, PointerEvent, ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { listen } from '@tauri-apps/api/event'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { availableMonitors, getCurrentWindow, primaryMonitor } from '@tauri-apps/api/window'
@@ -880,18 +881,30 @@ interface ClipCardProps {
 
 function ClipCard({ item, pinned, revealed, copied, dragging, dropPosition, pairingTarget, pairingCandidate, paired, onDragStart, onDragOver, onDrop, onDragEnd, onCopy, onPin, onEdit, onDelete, onReveal, onPair, onDetails }: ClipCardProps): JSX.Element {
   const [actionsOpen, setActionsOpen] = useState(false)
-  const [menuOpensUp, setMenuOpensUp] = useState(false)
+  const [menuPosition, setMenuPosition] = useState({ left: 8, top: 8, maxHeight: 210 })
   const actionMenuRef = useRef<HTMLDivElement>(null)
+  const actionPopoverRef = useRef<HTMLDivElement>(null)
   const preview = item.sensitive && !revealed ? maskSensitiveValue(item.value) : item.value
   const pairLabel = paired ? '取消并排显示' : pairingTarget ? '取消左侧选择' : pairingCandidate ? '放在右侧' : '选择为并排左侧'
 
   useEffect(() => {
     if (!actionsOpen) return
     function closeOutside(event: globalThis.PointerEvent): void {
-      if (!(event.target instanceof Node) || !actionMenuRef.current?.contains(event.target)) setActionsOpen(false)
+      if (event.target instanceof Node && (actionMenuRef.current?.contains(event.target) || actionPopoverRef.current?.contains(event.target))) return
+      setActionsOpen(false)
+    }
+    function closeOnViewportChange(event: Event): void {
+      if (event.target instanceof Node && actionPopoverRef.current?.contains(event.target)) return
+      setActionsOpen(false)
     }
     window.addEventListener('pointerdown', closeOutside)
-    return () => window.removeEventListener('pointerdown', closeOutside)
+    window.addEventListener('resize', closeOnViewportChange)
+    window.addEventListener('scroll', closeOnViewportChange, true)
+    return () => {
+      window.removeEventListener('pointerdown', closeOutside)
+      window.removeEventListener('resize', closeOnViewportChange)
+      window.removeEventListener('scroll', closeOnViewportChange, true)
+    }
   }, [actionsOpen])
 
   function stopCardKey(event: KeyboardEvent<HTMLButtonElement>): void {
@@ -899,19 +912,29 @@ function ClipCard({ item, pinned, revealed, copied, dragging, dropPosition, pair
   }
 
   function toggleActionMenu(event: MouseEvent<HTMLButtonElement>): void {
-    const scrollArea = event.currentTarget.closest('.pinned-list, .history-list')
-    const scrollBounds = scrollArea?.getBoundingClientRect()
+    if (actionsOpen) {
+      setActionsOpen(false)
+      return
+    }
     const buttonBounds = event.currentTarget.getBoundingClientRect()
-    const availableTop = scrollBounds?.top ?? 0
-    const availableBottom = scrollBounds?.bottom ?? window.innerHeight
+    const margin = 8
+    const menuWidth = Math.min(164, window.innerWidth - margin * 2)
     const estimatedMenuHeight = item.sensitive ? 184 : 155
-    const spaceAbove = buttonBounds.top - availableTop
-    const spaceBelow = availableBottom - buttonBounds.bottom
-    setMenuOpensUp(spaceBelow < estimatedMenuHeight && spaceAbove > spaceBelow)
-    setActionsOpen((open) => !open)
+    const spaceAbove = Math.max(0, buttonBounds.top - margin)
+    const spaceBelow = Math.max(0, window.innerHeight - buttonBounds.bottom - margin)
+    const opensUp = spaceBelow < estimatedMenuHeight && spaceAbove > spaceBelow
+    const availableSpace = opensUp ? spaceAbove : spaceBelow
+    const maxHeight = Math.max(72, Math.min(210, availableSpace - 4, window.innerHeight - margin * 2))
+    const top = opensUp
+      ? Math.max(margin, buttonBounds.top - maxHeight - 4)
+      : Math.min(window.innerHeight - maxHeight - margin, buttonBounds.bottom + 4)
+    const left = Math.max(margin, Math.min(window.innerWidth - menuWidth - margin, buttonBounds.right - menuWidth))
+    setMenuPosition({ left, top, maxHeight })
+    setActionsOpen(true)
   }
 
   return (
+    <>
     <article className={`clip-card${dragging ? ' is-dragging' : ''}${actionsOpen ? ' is-menu-open' : ''}${pairingTarget ? ' is-pairing-target' : ''}${dropPosition ? ` is-drop-${dropPosition}` : ''}`} draggable onDragStart={(event) => onDragStart(event, item)} onDragOver={onDragOver} onDrop={onDrop} onDragEnd={onDragEnd} title="拖到卡片上方或下方调整顺序；拖到中部左侧或右侧并排；已并排的条目拖到伙伴卡片可交换左右；拖出面板可复制文本" aria-label="可拖动条目：拖到上方或下方调整顺序，拖到中部左侧或右侧并排，拖到并排伙伴卡片交换左右位置">
       <div className="card-heading">
         <div className="card-note-line">
@@ -922,14 +945,6 @@ function ClipCard({ item, pinned, revealed, copied, dragging, dropPosition, pair
             <button className={`card-menu-toggle${actionsOpen ? ' is-open' : ''}`} type="button" onClick={toggleActionMenu} aria-label="条目操作" title="条目操作" aria-haspopup="menu" aria-expanded={actionsOpen} data-no-drag>
               <MoreVertical size={15} />
             </button>
-            {actionsOpen && <div className={`card-actions${menuOpensUp ? ' opens-up' : ''}`} role="menu" aria-label="条目操作">
-              <button className={`card-action ${copied ? 'is-success' : ''}`} type="button" role="menuitem" onClick={() => { setActionsOpen(false); void onCopy(item) }} title={copied ? '已复制' : '复制实际值'} data-no-drag>{copied ? <Check size={14} /> : <Copy size={14} />}<span>{copied ? '已复制' : '复制实际值'}</span></button>
-              {item.sensitive && <button className="card-action" type="button" role="menuitem" onClick={() => { setActionsOpen(false); onReveal(item.id) }} title={revealed ? '立即遮挡' : '临时显示 8 秒'} data-no-drag>{revealed ? <EyeOff size={14} /> : <Eye size={14} />}<span>{revealed ? '立即遮挡' : '临时显示 8 秒'}</span></button>}
-              <button className={`card-action ${pinned ? 'is-pinned' : ''}`} type="button" role="menuitem" onClick={() => { setActionsOpen(false); onPin(item) }} title={pinned ? '取消固定' : '固定到常用'} data-no-drag><Pin size={14} /><span>{pinned ? '取消固定' : '固定到常用'}</span></button>
-              <button className={`card-action ${paired ? 'is-paired' : ''}${pairingTarget ? ' is-pairing-target' : ''}`} type="button" role="menuitem" onClick={() => { setActionsOpen(false); onPair() }} title={pairLabel} data-no-drag><Columns2 size={14} /><span>{pairLabel}</span></button>
-              <button className="card-action" type="button" role="menuitem" onClick={() => { setActionsOpen(false); onEdit(item) }} title="编辑条目" data-no-drag><Pencil size={14} /><span>编辑条目</span></button>
-              <button className="card-action is-danger" type="button" role="menuitem" onClick={() => { setActionsOpen(false); onDelete(item) }} title="删除条目" data-no-drag><Trash2 size={14} /><span>删除条目</span></button>
-            </div>}
           </div>
         </div>
         <button className="card-preview" onClick={() => onDetails(item)} onKeyDown={stopCardKey} aria-label="查看完整内容" data-no-drag>
@@ -937,6 +952,18 @@ function ClipCard({ item, pinned, revealed, copied, dragging, dropPosition, pair
         </button>
       </div>
     </article>
+    {actionsOpen && createPortal(
+      <div ref={actionPopoverRef} className="card-actions" role="menu" aria-label="条目操作" style={{ left: menuPosition.left, top: menuPosition.top, maxHeight: menuPosition.maxHeight }}>
+        <button className={`card-action ${copied ? 'is-success' : ''}`} type="button" role="menuitem" onClick={() => { setActionsOpen(false); void onCopy(item) }} title={copied ? '已复制' : '复制实际值'} data-no-drag>{copied ? <Check size={14} /> : <Copy size={14} />}<span>{copied ? '已复制' : '复制实际值'}</span></button>
+        {item.sensitive && <button className="card-action" type="button" role="menuitem" onClick={() => { setActionsOpen(false); onReveal(item.id) }} title={revealed ? '立即遮挡' : '临时显示 8 秒'} data-no-drag>{revealed ? <EyeOff size={14} /> : <Eye size={14} />}<span>{revealed ? '立即遮挡' : '临时显示 8 秒'}</span></button>}
+        <button className={`card-action ${pinned ? 'is-pinned' : ''}`} type="button" role="menuitem" onClick={() => { setActionsOpen(false); onPin(item) }} title={pinned ? '取消固定' : '固定到常用'} data-no-drag><Pin size={14} /><span>{pinned ? '取消固定' : '固定到常用'}</span></button>
+        <button className={`card-action ${paired ? 'is-paired' : ''}${pairingTarget ? ' is-pairing-target' : ''}`} type="button" role="menuitem" onClick={() => { setActionsOpen(false); onPair() }} title={pairLabel} data-no-drag><Columns2 size={14} /><span>{pairLabel}</span></button>
+        <button className="card-action" type="button" role="menuitem" onClick={() => { setActionsOpen(false); onEdit(item) }} title="编辑条目" data-no-drag><Pencil size={14} /><span>编辑条目</span></button>
+        <button className="card-action is-danger" type="button" role="menuitem" onClick={() => { setActionsOpen(false); onDelete(item) }} title="删除条目" data-no-drag><Trash2 size={14} /><span>删除条目</span></button>
+      </div>,
+      document.body,
+    )}
+    </>
   )
 }
 

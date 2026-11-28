@@ -380,12 +380,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 }
 .card-menu-toggle:hover, .card-menu-toggle.is-open { background: var(--panel-raised); color: var(--text); }
 .card-actions {
-  position: absolute;
-  z-index: 15;
-  top: calc(100% + 4px);
-  right: 0;
+  position: fixed;
+  z-index: 1000;
   display: flex;
-  min-width: 164px;
+  width: 164px;
   max-height: min(210px, calc(100vh - 24px));
   flex-direction: column;
   gap: 2px;
@@ -396,7 +394,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   background: var(--panel-raised);
   box-shadow: var(--shadow);
 }
-.card-actions.opens-up { top: auto; bottom: calc(100% + 4px); }
 .card-action {
   display: flex;
   width: 100%;
