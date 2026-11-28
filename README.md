@@ -19,6 +19,8 @@ Windows WebView2 的 HTML5 拖放要求在 Tauri 配置中关闭 `dragDropEnable
 
 ![self-clip 主面板预览](docs/images/self-clip-preview.png)
 
+![并排条目的操作按钮单行预览](docs/images/paired-card-actions-preview.png)
+
 ![收起到托盘与直接关闭确认框预览](docs/images/tray-confirmation-preview.png)
 
 ## Windows 开发环境

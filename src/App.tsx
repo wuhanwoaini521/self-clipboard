@@ -743,7 +743,7 @@ function ClipCard({ item, pinned, revealed, copied, dragging, pairingTarget, pai
       </div>
       <div className="card-actions" aria-label="条目操作">
         <button className={`card-action ${copied ? 'is-success' : ''}`} onClick={() => void onCopy(item)} title={copied ? '已复制' : '复制实际值'} aria-label={copied ? '已复制' : '复制实际值'} data-no-drag>{copied ? <Check size={15} /> : <Copy size={15} />}</button>
-        {item.sensitive ? <button className="card-action" onClick={() => onReveal(item.id)} title={revealed ? '立即遮挡' : '临时显示 8 秒'} aria-label={revealed ? '遮挡敏感内容' : '临时显示敏感内容'} data-no-drag>{revealed ? <EyeOff size={15} /> : <Eye size={15} />}</button> : <span className="card-action-placeholder" aria-hidden="true" />}
+        {item.sensitive && <button className="card-action" onClick={() => onReveal(item.id)} title={revealed ? '立即遮挡' : '临时显示 8 秒'} aria-label={revealed ? '遮挡敏感内容' : '临时显示敏感内容'} data-no-drag>{revealed ? <EyeOff size={15} /> : <Eye size={15} />}</button>}
         <button className={`card-action ${pinned ? 'is-pinned' : ''}`} onClick={() => onPin(item)} title={pinned ? '取消固定' : '固定到常用'} aria-label={pinned ? '取消固定' : '固定到常用'} data-no-drag><Pin size={15} /></button>
         <button className={`card-action ${paired ? 'is-paired' : ''}${pairingTarget ? ' is-pairing-target' : ''}`} onClick={onPair} title={pairLabel} aria-label={pairLabel} data-no-drag><Columns2 size={15} /></button>
         <button className="card-action" onClick={() => onEdit(item)} title="编辑条目" aria-label="编辑条目" data-no-drag><Pencil size={15} /></button>
