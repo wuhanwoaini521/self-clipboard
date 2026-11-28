@@ -814,7 +814,7 @@ function App(): JSX.Element {
             <span className={paused ? 'status-indicator is-paused' : 'status-indicator'} />
             <span>{paused ? '监听暂停' : desktop ? '监听中' : '开发预览'}</span>
             <span className="footer-divider" />
-            <span>普通历史仅保留到退出</span>
+            <span>历史加密保留 100 条</span>
             <span className="footer-spacer" />
             <button className="footer-add" onClick={() => openEditor()} aria-label="新增条目"><Plus size={15} /></button>
           </footer>
@@ -873,7 +873,7 @@ function App(): JSX.Element {
         <Modal title="使用说明与限制" onClose={closeDialog}>
           <div className="help-content">
             <p>复制文字后会自动出现在“最近复制”。拖动条目时只发送其实际值；备注不会被拖出。敏感内容在界面遮挡，但复制和拖放仍使用实际值。</p>
-            <p>常用条目通过 Windows 用户级 DPAPI 加密保存；普通历史仅留在内存，退出后清除。</p>
+            <p>最近 100 条普通历史和常用条目都会跨重启保存，并使用 Windows 用户级 DPAPI 加密。敏感遮挡只影响显示，不改变实际值。</p>
             <p>网页是否接受拖放由目标页面决定。普通文本框、密码框、文本区域及可编辑区域的行为可能不同；受控框架或页面脚本也可能拦截拖动。本工具不保证所有输入框兼容。</p>
           </div>
           <div className="dialog-actions"><button className="button-primary" onClick={closeDialog}>知道了</button></div>

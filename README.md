@@ -1,39 +1,43 @@
 # self-clip
 
-面向测试人员的 Windows 桌面剪贴板面板。复制的文字会进入最近历史；条目可搜索、编辑、固定、遮挡敏感值，并拖到目标页面。目前面向 Windows 10 22H2 及 Windows 11。
-
-## 功能
-
-- 系统剪贴板通过 Windows `WM_CLIPBOARDUPDATE` 事件监听，不进行高频轮询。
-- 最近复制历史会跨重启保留，最多保存最近 100 条；超出后自动移除较旧的条目。同样内容只保留一条，重复复制会将已有历史项移到顶部；已在常用条目中的内容不会重复加入历史。历史和固定条目都使用当前 Windows 用户的 DPAPI 加密保存。
-- 同一分区的条目可拖动排序：拖到目标卡片上方或下方换序，拖到中部左侧或右侧并排。已并排的条目拖到另一张卡片上即可交换左右位置。也可用并排按钮组合，先选择的在左、后选择的在右。历史和固定区的顺序、备注及并排关系都会随各自条目加密保存。
-- 条目卡片仅显示一行预览，点按可查看完整内容；复制、固定、并排、编辑和删除操作收在卡片右上角的竖三点菜单中。
-- 条目可分别复制或拖出。拖放清空旧格式后只设置 `text/plain`，使用 copy 语义，备注不会进入载荷。
-- 顶栏支持置顶、暂停监听、收起、主题和托盘操作；关闭时会先说明收起到托盘的行为。
-- 窗口可从右下角抓手拖动调整大小；拖动标题区移动窗口，条目区域单独用于文本拖放。
-
-Windows WebView2 的 HTML5 拖放要求在 Tauri 配置中关闭 `dragDropEnabled`；Tauri 配置已设为 `false`。这会让前端 HTML5 拖放处理生效。目标网页可以限制或接管 drop，因此不保证每个网站、控件或受控组件都会填入文字。参考 [Tauri 配置](https://v2.tauri.app/reference/config/) 和 [WebView2 拖放说明](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/overview-features-apis?tabs=dotnetcsharp)。
+面向测试人员的 Windows 桌面剪贴板面板。复制文本后可在浮动窗口中搜索、整理、复制或拖放；支持最近历史、常用条目、敏感值遮挡和黑白两种主题。
 
 ## 界面预览
 
-以下图片来自当前代码的本地浏览器预览。渐变底图用于展示透明面板；Windows 桌面窗口中的系统级背景模糊以实际运行效果为准。
+<div align="center">
+  <img src="docs/images/self-clip-dark-theme.png" width="49%" alt="self-clip 深色主题" />
+  <img src="docs/images/self-clip-light-theme.png" width="49%" alt="self-clip 浅色主题" />
+</div>
 
-![self-clip 主面板预览](docs/images/self-clip-preview.png)
+以上截图使用虚构示例内容，来自当前前端预览。背景渐变用于展示毛玻璃层次；Windows 桌面中的系统模糊效果以实际运行结果为准。
 
-![并排条目的紧凑卡片预览](docs/images/paired-card-actions-preview.png)
+### 卡片与操作
 
-![卡片右上角竖三点操作菜单预览](docs/images/card-actions-menu-preview.png)
+![支持拖放并排的条目卡片](docs/images/paired-card-actions-preview.png)
 
-![收起到托盘与直接关闭确认框预览](docs/images/tray-confirmation-preview.png)
+![卡片右上角的操作菜单](docs/images/card-actions-menu-preview.png)
 
-## Windows 开发环境
+![收起到托盘和直接退出的确认框](docs/images/tray-confirmation-preview.png)
+
+## 功能
+
+- 通过 Windows `WM_CLIPBOARDUPDATE` 事件监听剪贴板，不使用高频轮询。
+- 最近复制历史跨重启保存，最多保留 100 条；重复内容只保留一条，再次复制会将原条目移到顶部。已在常用条目中的内容不会重复出现在历史中。
+- 历史和常用条目使用当前 Windows 用户的 DPAPI 加密保存。条目支持搜索、备注、敏感值遮挡和删除。
+- 条目可拖出面板作为纯文本复制，也可以在同一区域内调整顺序、并排显示或交换并排位置。拖放只传递文本值，不传递备注。
+- 顶栏可置顶、暂停监听、折叠面板、切换深浅主题或收起到系统托盘；窗口支持移动和调整大小。
+- 可从卡片菜单执行复制、固定、并排、编辑和删除操作。
+
+## 安装和运行
+
+### 开发环境
 
 - Windows 10 22H2 或 Windows 11 x64。
 - Node.js 18 或更高版本、Corepack、pnpm 9 或更高版本。
 - Rust stable 的 MSVC 工具链，以及 Visual Studio Build Tools 的 C++ 桌面开发组件。
 - Microsoft Edge WebView2 Evergreen Runtime。
 
-安装依赖并启动桌面应用：
+安装依赖并启动桌面开发版：
 
 ```powershell
 corepack enable
@@ -41,13 +45,27 @@ pnpm install
 pnpm tauri dev
 ```
 
-生产构建会生成 NSIS 安装器和 MSI 安装包：
+### 构建 Windows 安装包
+
+在项目根目录执行：
 
 ```powershell
 pnpm tauri build
 ```
 
-安装器位于 `src-tauri/target/release/bundle/`。开发依赖和安装环境的官方说明见 [Tauri Windows 先决条件](https://v2.tauri.app/start/prerequisites/)。
+构建会先运行 `pnpm build`，再编译 Windows 桌面程序。当前配置会生成：
+
+- NSIS 安装器：`src-tauri/target/release/bundle/nsis/` 下的 `.exe` 文件。
+- MSI 安装包：`src-tauri/target/release/bundle/msi/` 下的 `.msi` 文件。
+- 应用程序本体：`src-tauri/target/release/self-clip.exe`。
+
+发布给其他 Windows 用户时，建议分发 NSIS 或 MSI 安装包。用户还需要 Microsoft Edge WebView2 Runtime。
+
+## 数据和隐私
+
+历史和常用条目会保存内容、备注、敏感标记及并排关系，并通过 Windows 用户级 DPAPI 加密。加密数据与保存它的 Windows 用户账户绑定。应用不会自动识别密码；敏感值遮挡只影响屏幕显示，复制或拖放时仍使用原始值。
+
+项目截图仅使用虚构示例文本，不包含真实账号、密码或客户数据。
 
 ## 检查命令
 
@@ -59,19 +77,14 @@ pnpm verify:ui
 pnpm verify:targets
 ```
 
-`verify:targets` 使用 Playwright 1.62 检查本机 Chrome 和 Edge 的目标验证页；Playwright 1.62 需要 Node.js 20 或更高版本。可用 Node 22 运行。Windows 原生拖放诊断见 `VALIDATION.md`；该诊断使用合成鼠标输入，不能代替人工手持鼠标验收。
+`verify:ui` 和 `verify:targets` 需要先启动 `pnpm tauri dev`，使页面可通过 `http://127.0.0.1:1420` 访问。`verify:targets` 使用本机 Chrome 和 Edge 检查示例目标页面。
 
-`verify:ui` 和 `verify:targets` 需要先运行 `pnpm tauri dev`，使开发页面可在 `http://127.0.0.1:1420` 访问。Playwright 会启动本机浏览器。
+Windows WebView2 的 HTML5 拖放要求 Tauri 配置关闭 `dragDropEnabled`；项目已设为 `false`。目标网页可能限制或接管 drop，因此不保证每个网站、控件或受控组件都会接收文本。
 
-## 目录
+## 目录结构
 
-- `src/`：React 界面、剪贴板条目逻辑和开发验证页。
-- `src-tauri/src/`：Win32 剪贴板事件监听、DPAPI、原子持久化、托盘和命令。
-- `validation/`：仅用于开发的目标页面和自动化检查；不会进入生产构建。
-- `VALIDATION.md`：本机环境、检查结果和仍待人工验证的行为。
-
-## 数据和隐私
-
-应用不会自动判断密码。用户需要手动标记敏感内容；遮挡只影响显示，不改变复制或拖出的实际值。最近 100 条普通历史和固定条目的内容、备注及并排关系均使用 Windows 用户级 DPAPI 加密后保存。加密文件与 Windows 用户账户绑定。项目不包含真实账号、密码或客户数据。
-
-历史和固定条目使用 Windows 用户级 DPAPI，不自行实现加密算法；加密文件与 Windows 用户账户绑定。设置文件仅保存窗口位置、尺寸和置顶状态，不保存条目内容。
+- `src/`：React 界面、主题样式和剪贴板条目逻辑。
+- `src-tauri/src/`：Windows 剪贴板事件监听、DPAPI 存储、系统托盘和 Tauri 命令。
+- `docs/images/`：README 使用的深色、浅色和功能截图。
+- `validation/`：开发与浏览器验证页面，不进入生产构建。
+- `VALIDATION.md`：本机验证说明和待人工确认的行为。
