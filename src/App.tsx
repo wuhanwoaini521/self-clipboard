@@ -166,9 +166,9 @@ function swapPairSides(items: ClipItem[], firstId: string, secondId: string): Cl
 
 function App(): JSX.Element {
   const desktop = useMemo(() => isTauri(), [])
-  const [history, setHistory] = useState<ClipItem[]>([])
+  const [history, setHistoryState] = useState<ClipItem[]>([])
   const [historyLoaded, setHistoryLoaded] = useState(false)
-  const [pinned, setPinned] = useState<ClipItem[]>([])
+  const [pinned, setPinnedState] = useState<ClipItem[]>([])
   const [paused, setPaused] = useState(false)
   const pausedRef = useRef(false)
   const [alwaysOnTop, setAlwaysOnTop] = useState(true)
@@ -187,12 +187,30 @@ function App(): JSX.Element {
   const [pairingTarget, setPairingTarget] = useState<PairSelection | null>(null)
   const draggingIdRef = useRef<string | null>(null)
   const draggingSectionRef = useRef<PairSection | null>(null)
+  const pinnedRef = useRef<ClipItem[]>([])
   const historySaveQueueRef = useRef<Promise<void>>(Promise.resolve())
   const searchRef = useRef<HTMLInputElement>(null)
   const expandedHeightRef = useRef(760)
   const toastTimerRef = useRef<number | undefined>(undefined)
   const detailRevealTimerRef = useRef<number | undefined>(undefined)
   const revealTimersRef = useRef<Record<string, number>>({})
+
+  function setHistory(nextItems: ClipItem[] | ((current: ClipItem[]) => ClipItem[])): void {
+    setHistoryState((current) => {
+      const items = typeof nextItems === 'function' ? nextItems(current) : nextItems
+      const pinnedValues = new Set(pinnedRef.current.map((item) => item.value))
+      const normalized = limitHistoryItems(items.filter((item) => !pinnedValues.has(item.value)))
+      return normalized.length === current.length && normalized.every((item, index) => item === current[index])
+        ? current
+        : normalized
+    })
+  }
+
+  function setPinned(items: ClipItem[]): void {
+    pinnedRef.current = items
+    setPinnedState(items)
+    setHistory((current) => current)
+  }
 
   function showToast(message: string): void {
     setToast(message)

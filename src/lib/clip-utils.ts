@@ -38,14 +38,26 @@ export function collectClipboardText(
   value: string,
   now = new Date().toISOString(),
 ): ClipItem[] {
-  if (value.length === 0 || value.length > MAX_ITEM_CHARS || current[0]?.value === value) {
+  if (value.length === 0 || value.length > MAX_ITEM_CHARS) {
     return current
+  }
+  const existingIndex = current.findIndex((item) => item.value === value)
+  if (existingIndex === 0) return current
+  if (existingIndex > 0) {
+    const existing = current[existingIndex]
+    return limitHistoryItems([existing, ...current.filter((_, index) => index !== existingIndex)])
   }
   return limitHistoryItems([makeClipItem(value, now), ...current])
 }
 
 export function limitHistoryItems(items: ClipItem[]): ClipItem[] {
-  const limited = items.slice(0, HISTORY_LIMIT)
+  const seenValues = new Set<string>()
+  const uniqueItems = items.filter((item) => {
+    if (seenValues.has(item.value)) return false
+    seenValues.add(item.value)
+    return true
+  })
+  const limited = uniqueItems.slice(0, HISTORY_LIMIT)
   const pairs = new Map<string, ClipItem[]>()
   for (const item of limited) {
     if (!item.pairId) continue
