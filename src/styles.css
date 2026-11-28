@@ -1,49 +1,57 @@
 :root {
   font-family: 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
-  color: #e4e9ed;
-  background: #171b20;
+  color: #f1ede4;
+  background: transparent;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
-  --page: #171b20;
-  --panel: #1c2127;
-  --panel-raised: #20262d;
-  --panel-hover: #252d34;
-  --line: #303840;
-  --line-soft: #293139;
-  --text: #e4e9ed;
-  --text-muted: #9aa5ad;
-  --text-faint: #89949d;
-  --accent: #77c9ad;
-  --accent-strong: #9bdfc5;
-  --accent-ink: #152b26;
-  --warning: #e3b371;
-  --danger: #df8585;
-  --focus: #9ce0c8;
+  --page: #11100e;
+  --glass: rgb(17 16 14 / 42%);
+  --glass-bar: rgb(17 16 14 / 18%);
+  --glass-card: rgb(32 29 24 / 38%);
+  --panel: #191713;
+  --panel-raised: #201d18;
+  --panel-hover: #2a251d;
+  --line: #494033;
+  --line-soft: #332e26;
+  --text: #f1ede4;
+  --text-muted: #bdb4a5;
+  --text-faint: #a29785;
+  --accent: #d9b768;
+  --accent-strong: #f0d494;
+  --accent-ink: #241c0d;
+  --warning: #edbe75;
+  --danger: #ed9292;
+  --focus: #f0d494;
   --shadow: 0 20px 48px rgb(0 0 0 / 32%);
-  color-scheme: dark;
+  /* Keep the WebView canvas transparent. Theme native controls locally below. */
+  color-scheme: normal;
+  --control-scheme: dark;
 }
 
 :root[data-theme='light'] {
-  color: #202b31;
-  background: #f2f4f2;
-  --page: #f2f4f2;
-  --panel: #f8faf8;
+  color: #382731;
+  background: transparent;
+  --page: #fffafb;
+  --glass: rgb(255 250 251 / 62%);
+  --glass-bar: rgb(255 250 251 / 22%);
+  --glass-card: rgb(255 255 255 / 48%);
+  --panel: #fff4f7;
   --panel-raised: #ffffff;
-  --panel-hover: #eef3ef;
-  --line: #d7dfda;
-  --line-soft: #e4e9e5;
-  --text: #202b31;
-  --text-muted: #58666a;
-  --text-faint: #667773;
-  --accent: #267e67;
-  --accent-strong: #166d57;
-  --accent-ink: #f6fffb;
-  --warning: #9a651d;
-  --danger: #a64040;
-  --focus: #287e68;
-  --shadow: 0 20px 48px rgb(29 45 37 / 16%);
-  color-scheme: light;
+  --panel-hover: #ffeaf1;
+  --line: #e9c6d2;
+  --line-soft: #f1dce4;
+  --text: #382731;
+  --text-muted: #775762;
+  --text-faint: #886471;
+  --accent: #b92e66;
+  --accent-strong: #98204f;
+  --accent-ink: #ffffff;
+  --warning: #946014;
+  --danger: #b12b43;
+  --focus: #b92e66;
+  --shadow: 0 20px 48px rgb(90 35 59 / 14%);
+  --control-scheme: light;
 }
 
 * { box-sizing: border-box; }
@@ -57,12 +65,12 @@ html, body, #root {
 
 body {
   overflow: hidden;
-  background: var(--page);
+  background: transparent;
   color: var(--text);
   font-size: 13px;
 }
 
-button, input, textarea { font: inherit; }
+button, input, textarea { font: inherit; color-scheme: var(--control-scheme); }
 button { color: inherit; }
 button:focus-visible, input:focus-visible, textarea:focus-visible {
   outline: 2px solid var(--focus);
@@ -77,7 +85,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   min-height: 0;
   flex-direction: column;
   overflow: hidden;
-  background-color: var(--page);
+  background-color: var(--glass);
   background-image: radial-gradient(color-mix(in srgb, var(--text-faint) 13%, transparent) 0.7px, transparent 0.7px);
   background-size: 15px 15px;
   border: 1px solid var(--line-soft);
@@ -108,7 +116,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   justify-content: space-between;
   padding: 0 11px 0 9px;
   border-bottom: 1px solid var(--line-soft);
-  background: var(--page);
+  background: var(--glass-bar);
 }
 
 .brand-area { display: flex; min-width: 0; align-items: center; gap: 4px; }
@@ -285,7 +293,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   padding: 9px 9px 7px;
   border: 1px solid var(--line-soft);
   border-radius: 9px;
-  background: var(--panel-raised);
+  background: var(--glass-card);
   cursor: grab;
   transition: border-color 120ms ease, background 120ms ease, opacity 120ms ease;
 }
@@ -401,7 +409,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
   gap: 7px;
   padding: 0 13px;
   border-top: 1px solid var(--line-soft);
-  background: var(--page);
+  background: var(--glass-bar);
   color: var(--text-faint);
   font-size: 10px;
 }

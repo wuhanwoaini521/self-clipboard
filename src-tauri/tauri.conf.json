@@ -20,13 +20,17 @@
         "minHeight": 160,
         "center": true,
         "visible": true,
+        "transparent": true,
+        "windowEffects": {
+          "effects": ["acrylic"]
+        },
         "resizable": true,
         "decorations": false,
         "shadow": true,
         "skipTaskbar": true,
         "alwaysOnTop": true,
         "dragDropEnabled": false,
-        "backgroundColor": "#171b20"
+        "backgroundColor": "#00000000"
       }
     ],
     "security": {
