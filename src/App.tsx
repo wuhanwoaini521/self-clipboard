@@ -56,6 +56,14 @@ interface PairSelection {
   section: PairSection
 }
 
+type DropPosition = 'before' | 'pair' | 'after'
+
+interface CardDropTarget {
+  itemId: string
+  section: PairSection
+  position: DropPosition
+}
+
 interface Draft {
   value: string
   note: string
@@ -97,6 +105,37 @@ function keepWindowOnScreen(): Promise<void> {
   })()
 }
 
+function getDropPosition(event: DragEvent<HTMLElement>): DropPosition {
+  const bounds = event.currentTarget.getBoundingClientRect()
+  const position = (event.clientY - bounds.top) / Math.max(bounds.height, 1)
+  if (position < 0.28) return 'before'
+  if (position > 0.72) return 'after'
+  return 'pair'
+}
+
+function reorderClipItems(items: ClipItem[], draggedId: string, targetId: string, position: 'before' | 'after'): ClipItem[] {
+  const groups: ClipItem[][] = []
+  const consumed = new Set<string>()
+  for (const item of items) {
+    if (consumed.has(item.id)) continue
+    const partner = item.pairId ? items.find((candidate) => candidate.id !== item.id && candidate.pairId === item.pairId) : undefined
+    const group = partner ? [item, partner] : [item]
+    group.forEach((entry) => consumed.add(entry.id))
+    groups.push(group)
+  }
+
+  const sourceIndex = groups.findIndex((group) => group.some((item) => item.id === draggedId))
+  const targetIndex = groups.findIndex((group) => group.some((item) => item.id === targetId))
+  if (sourceIndex < 0 || targetIndex < 0 || sourceIndex === targetIndex) return items
+  if ((position === 'before' && sourceIndex + 1 === targetIndex) || (position === 'after' && targetIndex + 1 === sourceIndex)) return items
+
+  const source = groups.splice(sourceIndex, 1)[0]
+  if (!source) return items
+  const nextTargetIndex = groups.findIndex((group) => group.some((item) => item.id === targetId))
+  groups.splice(nextTargetIndex + (position === 'after' ? 1 : 0), 0, source)
+  return groups.flat()
+}
+
 function App(): JSX.Element {
   const desktop = useMemo(() => isTauri(), [])
   const [history, setHistory] = useState<ClipItem[]>([])
@@ -116,7 +155,10 @@ function App(): JSX.Element {
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [storageWarning, setStorageWarning] = useState('')
   const [draggingId, setDraggingId] = useState<string | null>(null)
+  const [dropTarget, setDropTarget] = useState<CardDropTarget | null>(null)
   const [pairingTarget, setPairingTarget] = useState<PairSelection | null>(null)
+  const draggingIdRef = useRef<string | null>(null)
+  const draggingSectionRef = useRef<PairSection | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const expandedHeightRef = useRef(760)
   const toastTimerRef = useRef<number | undefined>(undefined)
@@ -405,13 +447,76 @@ function App(): JSX.Element {
     }
   }
 
-  function startDrag(event: DragEvent<HTMLElement>, item: ClipItem): void {
+  function startDrag(event: DragEvent<HTMLElement>, item: ClipItem, section: PairSection): void {
     if (event.target instanceof Element && event.target.closest('button,[data-no-drag]')) {
       event.preventDefault()
       return
     }
     setPlainTextDragPayload(event.dataTransfer, item.value)
+    draggingIdRef.current = item.id
+    draggingSectionRef.current = section
     setDraggingId(item.id)
+  }
+
+  function dragOverCard(event: DragEvent<HTMLElement>, item: ClipItem, section: PairSection): void {
+    const sourceId = draggingIdRef.current
+    if (!sourceId) return
+    event.preventDefault()
+    if (draggingSectionRef.current !== section || sourceId === item.id) {
+      setDropTarget(null)
+      return
+    }
+    const position = getDropPosition(event)
+    setDropTarget((current) => current?.itemId === item.id && current.section === section && current.position === position
+      ? current
+      : { itemId: item.id, section, position })
+  }
+
+  function dropOnCard(event: DragEvent<HTMLElement>, item: ClipItem, section: PairSection): void {
+    const sourceId = draggingIdRef.current
+    if (!sourceId) return
+    event.preventDefault()
+    setDropTarget(null)
+    if (sourceId === item.id) return
+
+    const sourceSection = draggingSectionRef.current
+    if (!sourceSection) return
+    if (sourceSection !== section) {
+      showToast('请在同一分区内调整顺序或并排显示。')
+      return
+    }
+
+    const collection = section === 'pinned' ? pinned : history
+    const position = getDropPosition(event)
+    if (position === 'pair') {
+      const next = pairItems(collection, sourceId, item.id, crypto.randomUUID())
+      if (section === 'pinned') {
+        setPinned(next)
+        void savePinned(next)
+      } else {
+        setHistory(next)
+      }
+      setPairingTarget(null)
+      showToast('已拖动并排显示。')
+      return
+    }
+
+    const next = reorderClipItems(collection, sourceId, item.id, position)
+    if (next === collection) return
+    if (section === 'pinned') {
+      setPinned(next)
+      void savePinned(next)
+    } else {
+      setHistory(next)
+    }
+    showToast('条目顺序已调整。')
+  }
+
+  function finishDrag(): void {
+    draggingIdRef.current = null
+    draggingSectionRef.current = null
+    setDraggingId(null)
+    setDropTarget(null)
   }
 
   function closeDialog(): void {
@@ -485,6 +590,7 @@ function App(): JSX.Element {
   const hasResults = filteredPinned.length + filteredHistory.length > 0
 
   function renderClipCard(item: ClipItem, pinnedSection: boolean): JSX.Element {
+    const section: PairSection = pinnedSection ? 'pinned' : 'history'
     return <ClipCard
       key={item.id}
       item={item}
@@ -492,11 +598,14 @@ function App(): JSX.Element {
       revealed={Boolean(revealed[item.id])}
       copied={copiedId === item.id}
       dragging={draggingId === item.id}
+      dropPosition={dropTarget?.itemId === item.id && dropTarget.section === section ? dropTarget.position : null}
       pairingTarget={pairingTarget?.itemId === item.id}
       pairingCandidate={Boolean(pairingTarget && pairingTarget.itemId !== item.id && pairingTarget.section === (pinnedSection ? 'pinned' : 'history'))}
       paired={Boolean(item.pairId)}
-      onDragStart={startDrag}
-      onDragEnd={() => setDraggingId(null)}
+      onDragStart={(event, entry) => startDrag(event, entry, section)}
+      onDragOver={(event) => dragOverCard(event, item, section)}
+      onDrop={(event) => dropOnCard(event, item, section)}
+      onDragEnd={finishDrag}
       onCopy={copyItem}
       onPin={togglePinned}
       onEdit={openEditor}
@@ -708,10 +817,13 @@ interface ClipCardProps {
   revealed: boolean
   copied: boolean
   dragging: boolean
+  dropPosition: DropPosition | null
   pairingTarget: boolean
   pairingCandidate: boolean
   paired: boolean
   onDragStart: (event: DragEvent<HTMLElement>, item: ClipItem) => void
+  onDragOver: (event: DragEvent<HTMLElement>) => void
+  onDrop: (event: DragEvent<HTMLElement>) => void
   onDragEnd: () => void
   onCopy: (item: ClipItem) => Promise<void>
   onPin: (item: ClipItem) => void
@@ -722,7 +834,7 @@ interface ClipCardProps {
   onDetails: (item: ClipItem) => void
 }
 
-function ClipCard({ item, pinned, revealed, copied, dragging, pairingTarget, pairingCandidate, paired, onDragStart, onDragEnd, onCopy, onPin, onEdit, onDelete, onReveal, onPair, onDetails }: ClipCardProps): JSX.Element {
+function ClipCard({ item, pinned, revealed, copied, dragging, dropPosition, pairingTarget, pairingCandidate, paired, onDragStart, onDragOver, onDrop, onDragEnd, onCopy, onPin, onEdit, onDelete, onReveal, onPair, onDetails }: ClipCardProps): JSX.Element {
   const preview = item.sensitive && !revealed ? maskSensitiveValue(item.value) : item.value
   const pairLabel = paired ? '取消并排显示' : pairingTarget ? '取消左侧选择' : pairingCandidate ? '放在右侧' : '选择为并排左侧'
   function stopCardKey(event: KeyboardEvent<HTMLButtonElement>): void {
@@ -730,7 +842,7 @@ function ClipCard({ item, pinned, revealed, copied, dragging, pairingTarget, pai
   }
 
   return (
-    <article className={`clip-card${dragging ? ' is-dragging' : ''}${pairingTarget ? ' is-pairing-target' : ''}`} draggable onDragStart={(event) => onDragStart(event, item)} onDragEnd={onDragEnd} aria-label="可拖动文本条目">
+    <article className={`clip-card${dragging ? ' is-dragging' : ''}${pairingTarget ? ' is-pairing-target' : ''}${dropPosition ? ` is-drop-${dropPosition}` : ''}`} draggable onDragStart={(event) => onDragStart(event, item)} onDragOver={onDragOver} onDrop={onDrop} onDragEnd={onDragEnd} title="拖到卡片上方或下方调整顺序，拖到中部并排；拖出面板可复制文本" aria-label="可拖动条目：拖到上方或下方调整顺序，拖到中央并排显示">
       <div className="card-heading">
         <div className="card-note-line">
           <GripVertical className="card-grip" size={15} aria-hidden="true" />

@@ -299,6 +299,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 .section-empty { padding: 12px 10px; border: 1px dashed var(--line); border-radius: 8px; color: var(--text-faint); font-size: 11px; text-align: center; }
 
 .clip-card {
+  position: relative;
   flex: none;
   min-width: 0;
   padding: 9px 9px 7px;
@@ -310,6 +311,25 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 }
 .clip-card:hover, .clip-card:focus-within { border-color: color-mix(in srgb, var(--accent) 36%, var(--line)); background: var(--panel-hover); }
 .clip-card.is-pairing-target { border-color: var(--accent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 38%, transparent); }
+.clip-card.is-drop-before { box-shadow: inset 0 3px 0 var(--accent); }
+.clip-card.is-drop-after { box-shadow: inset 0 -3px 0 var(--accent); }
+.clip-card.is-drop-pair { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 46%, transparent); }
+.clip-card.is-drop-before::after, .clip-card.is-drop-after::after, .clip-card.is-drop-pair::after {
+  position: absolute;
+  z-index: 2;
+  right: 7px;
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--panel-raised);
+  color: var(--accent-strong);
+  font-size: 10px;
+  line-height: 1.2;
+  pointer-events: none;
+}
+.clip-card.is-drop-before::after { content: '放到上方'; top: 5px; }
+.clip-card.is-drop-after::after { content: '放到下方'; bottom: 5px; }
+.clip-card.is-drop-pair::after { content: '松开并排'; bottom: 5px; }
 .clip-card:active { cursor: grabbing; }
 .clip-card.is-dragging { opacity: .48; }
 .card-heading { min-width: 0; }
