@@ -41,7 +41,27 @@ export function collectClipboardText(
   if (value.length === 0 || value.length > MAX_ITEM_CHARS || current[0]?.value === value) {
     return current
   }
-  return [makeClipItem(value, now), ...current].slice(0, HISTORY_LIMIT)
+  return limitHistoryItems([makeClipItem(value, now), ...current])
+}
+
+export function limitHistoryItems(items: ClipItem[]): ClipItem[] {
+  const limited = items.slice(0, HISTORY_LIMIT)
+  const pairs = new Map<string, ClipItem[]>()
+  for (const item of limited) {
+    if (!item.pairId) continue
+    const pair = pairs.get(item.pairId) ?? []
+    pair.push(item)
+    pairs.set(item.pairId, pair)
+  }
+
+  return limited.map((item) => {
+    if (!item.pairId) return item
+    const pair = pairs.get(item.pairId) ?? []
+    const validPair = pair.length === 2
+      && pair.some((entry) => entry.pairSide === 'left')
+      && pair.some((entry) => entry.pairSide === 'right')
+    return validPair ? item : { ...item, pairId: null, pairSide: null }
+  })
 }
 
 export function matchesSearch(item: ClipItem, search: string): boolean {

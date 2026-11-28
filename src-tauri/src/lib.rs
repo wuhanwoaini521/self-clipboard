@@ -22,6 +22,16 @@ fn save_pinned_items(app: AppHandle, items: Vec<ClipItem>) -> Result<(), String>
 }
 
 #[tauri::command]
+fn load_history_items(app: AppHandle) -> Result<Vec<ClipItem>, String> {
+    storage::load_history_items(&app)
+}
+
+#[tauri::command]
+fn save_history_items(app: AppHandle, items: Vec<ClipItem>) -> Result<(), String> {
+    storage::save_history_items(&app, items)
+}
+
+#[tauri::command]
 fn load_app_settings(app: AppHandle) -> Result<storage::SettingsLoad, String> {
     storage::load_settings(&app)
 }
@@ -119,6 +129,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             load_pinned_items,
             save_pinned_items,
+            load_history_items,
+            save_history_items,
             load_app_settings,
             save_always_on_top,
             save_window_geometry,

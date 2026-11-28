@@ -35,6 +35,7 @@ import type { ClipItem, SettingsLoad } from './types'
 import {
   collectClipboardText,
   clearItemPair,
+  limitHistoryItems,
   makeClipItem,
   maskSensitiveValue,
   matchesSearch,
@@ -166,6 +167,7 @@ function swapPairSides(items: ClipItem[], firstId: string, secondId: string): Cl
 function App(): JSX.Element {
   const desktop = useMemo(() => isTauri(), [])
   const [history, setHistory] = useState<ClipItem[]>([])
+  const [historyLoaded, setHistoryLoaded] = useState(false)
   const [pinned, setPinned] = useState<ClipItem[]>([])
   const [paused, setPaused] = useState(false)
   const pausedRef = useRef(false)
@@ -185,6 +187,7 @@ function App(): JSX.Element {
   const [pairingTarget, setPairingTarget] = useState<PairSelection | null>(null)
   const draggingIdRef = useRef<string | null>(null)
   const draggingSectionRef = useRef<PairSection | null>(null)
+  const historySaveQueueRef = useRef<Promise<void>>(Promise.resolve())
   const searchRef = useRef<HTMLInputElement>(null)
   const expandedHeightRef = useRef(760)
   const toastTimerRef = useRef<number | undefined>(undefined)
@@ -224,6 +227,18 @@ function App(): JSX.Element {
     }
   }
 
+  async function saveHistory(items: ClipItem[]): Promise<void> {
+    if (!desktop) return
+    try {
+      await invoke('save_history_items', { items })
+      setStorageWarning('')
+    } catch (error) {
+      const message = typeof error === 'string' ? error : '剪贴板历史未能写入磁盘。'
+      setStorageWarning(message)
+      showToast(`剪贴板历史已留在当前会话，但保存失败：${message}`)
+    }
+  }
+
   useEffect(() => {
     let disposed = false
     const cleanups: Array<() => void> = []
@@ -238,19 +253,23 @@ function App(): JSX.Element {
     async function initializeDesktop(): Promise<void> {
       if (!desktop) return
 
-      await attach(listen<string>('clipboard-text', ({ payload }) => receiveClipboardText(payload)))
-      await attach(listen<string>('clipboard-error', ({ payload }) => showToast(payload)))
-      await attach(listen<string>('runtime-error', ({ payload }) => showToast(payload)))
-      await attach(listen('close-to-tray', () => setDialog({ kind: 'hide' })))
-
-      const [pinResult, settingsResult] = await Promise.allSettled([
+      const [pinResult, historyResult, settingsResult] = await Promise.allSettled([
         invoke<ClipItem[]>('load_pinned_items'),
+        invoke<ClipItem[]>('load_history_items'),
         invoke<SettingsLoad>('load_app_settings'),
       ])
       if (disposed) return
       const warnings: string[] = []
       if (pinResult.status === 'fulfilled') setPinned(pinResult.value)
       else warnings.push(typeof pinResult.reason === 'string' ? pinResult.reason : '固定条目读取失败，原文件已保留。')
+      if (historyResult.status === 'fulfilled') setHistory(limitHistoryItems(historyResult.value))
+      else warnings.push(typeof historyResult.reason === 'string' ? historyResult.reason : '剪贴板历史读取失败，原文件已保留。')
+      setHistoryLoaded(true)
+
+      await attach(listen<string>('clipboard-text', ({ payload }) => receiveClipboardText(payload)))
+      await attach(listen<string>('clipboard-error', ({ payload }) => showToast(payload)))
+      await attach(listen<string>('runtime-error', ({ payload }) => showToast(payload)))
+      await attach(listen('close-to-tray', () => setDialog({ kind: 'hide' })))
 
       const settings = settingsResult.status === 'fulfilled'
         ? settingsResult.value
@@ -307,6 +326,15 @@ function App(): JSX.Element {
       for (const timer of Object.values(revealTimersRef.current)) window.clearTimeout(timer)
     }
   }, [desktop])
+
+  useEffect(() => {
+    if (!desktop || !historyLoaded) return
+    const itemsToSave = history
+    historySaveQueueRef.current = historySaveQueueRef.current.then(
+      () => saveHistory(itemsToSave),
+      () => saveHistory(itemsToSave),
+    )
+  }, [desktop, history, historyLoaded])
 
   useEffect(() => {
     pausedRef.current = paused
@@ -371,7 +399,7 @@ function App(): JSX.Element {
       setHistory(nextHistory)
       if (pinned.some((item) => item.id === nextItem.id)) void savePinned(nextPinned)
     } else {
-      setHistory((current) => [nextItem, ...current].slice(0, 100))
+      setHistory((current) => limitHistoryItems([nextItem, ...current]))
     }
     setDialog(null)
     showToast(isEditing ? '内容已更新。' : '条目已添加。')
@@ -383,7 +411,7 @@ function App(): JSX.Element {
       const movedItem = unpairedPinned.find((entry) => entry.id === item.id) ?? item
       const nextPinned = unpairedPinned.filter((entry) => entry.id !== item.id)
       setPinned(nextPinned)
-      setHistory((current) => [movedItem, ...current.filter((entry) => entry.id !== item.id)].slice(0, 100))
+      setHistory((current) => limitHistoryItems([movedItem, ...current.filter((entry) => entry.id !== item.id)]))
       void savePinned(nextPinned)
       if (pairingTarget?.itemId === item.id) setPairingTarget(null)
       showToast('已取消固定，条目回到本次历史。')

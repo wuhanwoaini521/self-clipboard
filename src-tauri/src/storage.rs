@@ -12,10 +12,12 @@ use tauri::{AppHandle, Manager};
 
 const CURRENT_STORE_VERSION: u32 = 1;
 const MAX_PINNED_ITEMS: usize = 200;
+const MAX_HISTORY_ITEMS: usize = 100;
 const MAX_VALUE_CHARS: usize = 100_000;
 const MAX_NOTE_CHARS: usize = 500;
 static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
 static PINNED_LOCK: Mutex<()> = Mutex::new(());
+static HISTORY_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,6 +59,13 @@ impl Default for AppSettings {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PinnedStore {
+    version: u32,
+    items: Vec<ClipItem>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryStore {
     version: u32,
     items: Vec<ClipItem>,
 }
@@ -199,27 +208,96 @@ pub fn save_pinned_items(app: &AppHandle, items: Vec<ClipItem>) -> Result<(), St
     atomic_write(&path, &encrypted)
 }
 
+fn read_history_items(path: &Path) -> Result<Vec<ClipItem>, String> {
+    let encrypted = match fs::read(path) {
+        Ok(encrypted) => encrypted,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("无法读取剪贴板历史：{error}")),
+    };
+    let plaintext = protect::unprotect(&encrypted)
+        .map_err(|_| "无法用当前 Windows 用户解密剪贴板历史；原文件已保留。".to_owned())?;
+    let store: HistoryStore = serde_json::from_slice(&plaintext)
+        .map_err(|_| "剪贴板历史文件损坏；原文件已保留。".to_owned())?;
+    if store.version != CURRENT_STORE_VERSION {
+        return Err(format!("剪贴板历史版本 {} 暂不受支持；原文件已保留。", store.version));
+    }
+    let mut items = store.items;
+    items.truncate(MAX_HISTORY_ITEMS);
+    normalize_history_pairs(&mut items);
+    validate_history_items(&items)?;
+    Ok(items)
+}
+
+fn normalize_history_pairs(items: &mut [ClipItem]) {
+    let mut pairs: HashMap<String, (usize, bool, bool)> = HashMap::new();
+    for item in items.iter() {
+        let Some(pair_id) = &item.pair_id else { continue };
+        let pair = pairs.entry(pair_id.clone()).or_default();
+        pair.0 += 1;
+        match item.pair_side.as_deref() {
+            Some("left") => pair.1 = true,
+            Some("right") => pair.2 = true,
+            _ => {}
+        }
+    }
+
+    for item in items.iter_mut() {
+        let valid_pair = item.pair_id.as_ref()
+            .and_then(|pair_id| pairs.get(pair_id))
+            .is_some_and(|(count, left, right)| *count == 2 && *left && *right);
+        if item.pair_id.is_some() && !valid_pair {
+            item.pair_id = None;
+            item.pair_side = None;
+        }
+    }
+}
+
+pub fn load_history_items(app: &AppHandle) -> Result<Vec<ClipItem>, String> {
+    let _guard = HISTORY_LOCK.lock().map_err(|_| "剪贴板历史存储状态不可用。".to_owned())?;
+    read_history_items(&data_file(app, "history.dat")?)
+}
+
+pub fn save_history_items(app: &AppHandle, items: Vec<ClipItem>) -> Result<(), String> {
+    validate_history_items(&items)?;
+    let _guard = HISTORY_LOCK.lock().map_err(|_| "剪贴板历史存储状态不可用。".to_owned())?;
+    let path = data_file(app, "history.dat")?;
+    // Keep the existing history intact if it cannot be decrypted or parsed.
+    let _ = read_history_items(&path)?;
+    let store = HistoryStore { version: CURRENT_STORE_VERSION, items };
+    let plaintext = serde_json::to_vec(&store).map_err(|_| "无法编码剪贴板历史。".to_owned())?;
+    let encrypted = protect::protect(&plaintext)?;
+    atomic_write(&path, &encrypted)
+}
+
 fn validate_items(items: &[ClipItem]) -> Result<(), String> {
-    if items.len() > MAX_PINNED_ITEMS {
-        return Err(format!("固定条目最多保存 {MAX_PINNED_ITEMS} 条。"));
+    validate_collection(items, MAX_PINNED_ITEMS, "固定条目")
+}
+
+fn validate_history_items(items: &[ClipItem]) -> Result<(), String> {
+    validate_collection(items, MAX_HISTORY_ITEMS, "剪贴板历史")
+}
+
+fn validate_collection(items: &[ClipItem], limit: usize, label: &str) -> Result<(), String> {
+    if items.len() > limit {
+        return Err(format!("{label}最多保存 {limit} 条。"));
     }
     let mut ids = HashSet::with_capacity(items.len());
     let mut pair_sides: HashMap<&str, (usize, bool, bool)> = HashMap::new();
     for item in items {
         if item.id.is_empty() || item.id.len() > 64 || !ids.insert(&item.id) {
-            return Err("固定条目标识无效或重复。".to_owned());
+            return Err(format!("{label}标识无效或重复。"));
         }
         if item.value.encode_utf16().count() > MAX_VALUE_CHARS || item.value.is_empty() {
-            return Err("固定条目内容不能为空且不能超过 100,000 个字符。".to_owned());
+            return Err(format!("{label}内容不能为空且不能超过 100,000 个字符。"));
         }
         if item.note.encode_utf16().count() > MAX_NOTE_CHARS {
-            return Err("固定条目备注不能超过 500 个字符。".to_owned());
+            return Err(format!("{label}备注不能超过 500 个字符。"));
         }
         match (&item.pair_id, &item.pair_side) {
             (None, None) => {}
             (Some(pair_id), Some(side)) if !pair_id.is_empty() && pair_id.len() <= 64 => {
                 if side != "left" && side != "right" {
-                    return Err("固定条目的并排位置无效。".to_owned());
+                    return Err(format!("{label}的并排位置无效。"));
                 }
                 let pair = pair_sides.entry(pair_id).or_default();
                 pair.0 += 1;
@@ -229,14 +307,14 @@ fn validate_items(items: &[ClipItem]) -> Result<(), String> {
                     pair.2 = true;
                 }
             }
-            _ => return Err("固定条目的并排关系不完整。".to_owned()),
+            _ => return Err(format!("{label}的并排关系不完整。")),
         }
         if item.created_at.len() > 64 || item.updated_at.len() > 64 {
-            return Err("固定条目的时间字段无效。".to_owned());
+            return Err(format!("{label}的时间字段无效。"));
         }
     }
     if pair_sides.values().any(|(count, left, right)| *count != 2 || !left || !right) {
-        return Err("固定条目的并排关系必须恰好包含左、右两项。".to_owned());
+        return Err(format!("{label}的并排关系必须恰好包含左、右两项。"));
     }
     Ok(())
 }
