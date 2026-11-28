@@ -689,26 +689,25 @@ function App(): JSX.Element {
       <header className="topbar">
         <div className="brand-area">
           <div className="window-drag-handle" title="拖动此处移动窗口" aria-hidden="true">
-            <GripVertical size={16} />
+            <GripVertical size={14} />
           </div>
           <div className="brand-copy">
             <strong>self-clip</strong>
-            <span>测试文本面板</span>
           </div>
         </div>
         <nav className="toolbar" aria-label="窗口与监听设置">
           <button className={`icon-button ${alwaysOnTop ? 'is-active' : ''}`} onClick={() => void toggleAlwaysOnTop()} aria-label={alwaysOnTop ? '取消置顶' : '置顶窗口'} title={alwaysOnTop ? '取消置顶' : '置顶窗口'}>
-            <Pin size={16} />
+            <Pin size={14} />
           </button>
           <button className={`icon-button ${paused ? 'is-warning' : ''}`} onClick={() => setPaused((value) => !value)} aria-label={paused ? '恢复剪贴板监听' : '暂停剪贴板监听'} title={paused ? '恢复监听' : '暂停监听'}>
-            {paused ? <Play size={16} /> : <Pause size={16} />}
+            {paused ? <Play size={14} /> : <Pause size={14} />}
           </button>
           <button className="icon-button" onClick={() => void toggleCollapsed()} aria-label={collapsed ? '展开面板' : '收起面板'} title={collapsed ? '展开' : '收起'}>
-            {collapsed ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
+            {collapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
           </button>
           <div className="menu-wrap">
             <button className="icon-button" onClick={() => setMenuOpen((value) => !value)} aria-label="更多选项" title="更多选项" aria-expanded={menuOpen}>
-              <MoreHorizontal size={17} />
+              <MoreHorizontal size={15} />
             </button>
             {menuOpen && (
               <div className="menu-popover" role="menu">
@@ -722,7 +721,7 @@ function App(): JSX.Element {
             )}
           </div>
           <button className="icon-button close-button" onClick={() => setDialog({ kind: 'hide' })} aria-label="收起到系统托盘" title="收起到系统托盘">
-            <X size={16} />
+            <X size={14} />
           </button>
         </nav>
       </header>
