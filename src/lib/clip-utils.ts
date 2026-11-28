@@ -45,6 +45,7 @@ export function collectClipboardText(
   if (existingIndex === 0) return current
   if (existingIndex > 0) {
     const existing = current[existingIndex]
+    if (!existing) return current
     return limitHistoryItems([existing, ...current.filter((_, index) => index !== existingIndex)])
   }
   return limitHistoryItems([makeClipItem(value, now), ...current])
