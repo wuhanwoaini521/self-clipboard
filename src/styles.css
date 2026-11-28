@@ -331,7 +331,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 .clip-card.is-drop-right::after { content: '放到右侧'; bottom: 5px; }
 .clip-card.is-drop-swap::after { content: '交换左右'; left: 50%; right: auto; bottom: 5px; transform: translateX(-50%); }
 .clip-card:active { cursor: grabbing; }
-.clip-card.is-dragging { opacity: .48; }
 .card-heading { min-width: 0; }
 .card-note-line { display: flex; min-height: 16px; align-items: center; gap: 4px; }
 .card-grip { flex: none; color: var(--text-faint); }
