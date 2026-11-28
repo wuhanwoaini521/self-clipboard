@@ -313,8 +313,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 .clip-card.is-pairing-target { border-color: var(--accent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 38%, transparent); }
 .clip-card.is-drop-before { box-shadow: inset 0 3px 0 var(--accent); }
 .clip-card.is-drop-after { box-shadow: inset 0 -3px 0 var(--accent); }
-.clip-card.is-drop-pair { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 46%, transparent); }
-.clip-card.is-drop-before::after, .clip-card.is-drop-after::after, .clip-card.is-drop-pair::after {
+.clip-card.is-drop-left, .clip-card.is-drop-right, .clip-card.is-drop-swap { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 46%, transparent); }
+.clip-card.is-drop-before::after, .clip-card.is-drop-after::after, .clip-card.is-drop-left::after, .clip-card.is-drop-right::after, .clip-card.is-drop-swap::after {
   position: absolute;
   z-index: 2;
   right: 7px;
@@ -329,7 +329,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible {
 }
 .clip-card.is-drop-before::after { content: '放到上方'; top: 5px; }
 .clip-card.is-drop-after::after { content: '放到下方'; bottom: 5px; }
-.clip-card.is-drop-pair::after { content: '松开并排'; bottom: 5px; }
+.clip-card.is-drop-left::after { content: '放到左侧'; left: 7px; right: auto; bottom: 5px; }
+.clip-card.is-drop-right::after { content: '放到右侧'; bottom: 5px; }
+.clip-card.is-drop-swap::after { content: '交换左右'; left: 50%; right: auto; bottom: 5px; transform: translateX(-50%); }
 .clip-card:active { cursor: grabbing; }
 .clip-card.is-dragging { opacity: .48; }
 .card-heading { min-width: 0; }

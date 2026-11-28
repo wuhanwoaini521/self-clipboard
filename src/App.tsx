@@ -56,7 +56,7 @@ interface PairSelection {
   section: PairSection
 }
 
-type DropPosition = 'before' | 'pair' | 'after'
+type DropPosition = 'before' | 'left' | 'right' | 'after' | 'swap'
 
 interface CardDropTarget {
   itemId: string
@@ -107,10 +107,15 @@ function keepWindowOnScreen(): Promise<void> {
 
 function getDropPosition(event: DragEvent<HTMLElement>): DropPosition {
   const bounds = event.currentTarget.getBoundingClientRect()
-  const position = (event.clientY - bounds.top) / Math.max(bounds.height, 1)
-  if (position < 0.28) return 'before'
-  if (position > 0.72) return 'after'
-  return 'pair'
+  const vertical = (event.clientY - bounds.top) / Math.max(bounds.height, 1)
+  if (vertical < 0.28) return 'before'
+  if (vertical > 0.72) return 'after'
+  return getHorizontalDropPosition(event)
+}
+
+function getHorizontalDropPosition(event: DragEvent<HTMLElement>): 'left' | 'right' {
+  const bounds = event.currentTarget.getBoundingClientRect()
+  return event.clientX < bounds.left + bounds.width / 2 ? 'left' : 'right'
 }
 
 function reorderClipItems(items: ClipItem[], draggedId: string, targetId: string, position: 'before' | 'after'): ClipItem[] {
@@ -134,6 +139,26 @@ function reorderClipItems(items: ClipItem[], draggedId: string, targetId: string
   const nextTargetIndex = groups.findIndex((group) => group.some((item) => item.id === targetId))
   groups.splice(nextTargetIndex + (position === 'after' ? 1 : 0), 0, source)
   return groups.flat()
+}
+
+function pairClipItemsByDrop(items: ClipItem[], draggedId: string, targetId: string, draggedSide: 'left' | 'right'): ClipItem[] {
+  const pairId = crypto.randomUUID()
+  return draggedSide === 'left'
+    ? pairItems(items, draggedId, targetId, pairId)
+    : pairItems(items, targetId, draggedId, pairId)
+}
+
+function swapPairSides(items: ClipItem[], firstId: string, secondId: string): ClipItem[] {
+  const first = items.find((item) => item.id === firstId)
+  const second = items.find((item) => item.id === secondId)
+  if (!first?.pairId || first.pairId !== second?.pairId) return items
+  const firstSide = first.pairSide ?? 'left'
+  const secondSide = second.pairSide ?? 'right'
+  return items.map((item) => item.id === firstId
+    ? { ...item, pairSide: secondSide }
+    : item.id === secondId
+      ? { ...item, pairSide: firstSide }
+      : item)
 }
 
 function App(): JSX.Element {
@@ -466,7 +491,10 @@ function App(): JSX.Element {
       setDropTarget(null)
       return
     }
-    const position = getDropPosition(event)
+    const collection = section === 'pinned' ? pinned : history
+    const dragged = collection.find((entry) => entry.id === sourceId)
+    const samePair = Boolean(dragged?.pairId && dragged.pairId === item.pairId)
+    const position = samePair ? 'swap' : getDropPosition(event)
     setDropTarget((current) => current?.itemId === item.id && current.section === section && current.position === position
       ? current
       : { itemId: item.id, section, position })
@@ -487,9 +515,12 @@ function App(): JSX.Element {
     }
 
     const collection = section === 'pinned' ? pinned : history
-    const position = getDropPosition(event)
-    if (position === 'pair') {
-      const next = pairItems(collection, sourceId, item.id, crypto.randomUUID())
+    const dragged = collection.find((entry) => entry.id === sourceId)
+    const samePair = Boolean(dragged?.pairId && dragged.pairId === item.pairId)
+    const position = samePair ? 'swap' : getDropPosition(event)
+    if (position === 'swap') {
+      const next = swapPairSides(collection, sourceId, item.id)
+      if (next === collection) return
       if (section === 'pinned') {
         setPinned(next)
         void savePinned(next)
@@ -497,7 +528,20 @@ function App(): JSX.Element {
         setHistory(next)
       }
       setPairingTarget(null)
-      showToast('已拖动并排显示。')
+      showToast('已交换并排条目的左右位置。')
+      return
+    }
+    if (position === 'left' || position === 'right') {
+      const next = pairClipItemsByDrop(collection, sourceId, item.id, position)
+      if (next === collection) return
+      if (section === 'pinned') {
+        setPinned(next)
+        void savePinned(next)
+      } else {
+        setHistory(next)
+      }
+      setPairingTarget(null)
+      showToast(samePair ? '已调整并排条目的左右位置。' : `已并排显示，拖动条目在${position === 'left' ? '左' : '右'}侧。`)
       return
     }
 
@@ -509,6 +553,7 @@ function App(): JSX.Element {
     } else {
       setHistory(next)
     }
+    setPairingTarget(null)
     showToast('条目顺序已调整。')
   }
 
@@ -842,7 +887,7 @@ function ClipCard({ item, pinned, revealed, copied, dragging, dropPosition, pair
   }
 
   return (
-    <article className={`clip-card${dragging ? ' is-dragging' : ''}${pairingTarget ? ' is-pairing-target' : ''}${dropPosition ? ` is-drop-${dropPosition}` : ''}`} draggable onDragStart={(event) => onDragStart(event, item)} onDragOver={onDragOver} onDrop={onDrop} onDragEnd={onDragEnd} title="拖到卡片上方或下方调整顺序，拖到中部并排；拖出面板可复制文本" aria-label="可拖动条目：拖到上方或下方调整顺序，拖到中央并排显示">
+    <article className={`clip-card${dragging ? ' is-dragging' : ''}${pairingTarget ? ' is-pairing-target' : ''}${dropPosition ? ` is-drop-${dropPosition}` : ''}`} draggable onDragStart={(event) => onDragStart(event, item)} onDragOver={onDragOver} onDrop={onDrop} onDragEnd={onDragEnd} title="拖到卡片上方或下方调整顺序；拖到中部左侧或右侧并排；已并排的条目拖到伙伴卡片可交换左右；拖出面板可复制文本" aria-label="可拖动条目：拖到上方或下方调整顺序，拖到中部左侧或右侧并排，拖到并排伙伴卡片交换左右位置">
       <div className="card-heading">
         <div className="card-note-line">
           <GripVertical className="card-grip" size={15} aria-hidden="true" />
