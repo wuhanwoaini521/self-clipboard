@@ -7,6 +7,7 @@
 - 系统剪贴板通过 Windows `WM_CLIPBOARDUPDATE` 事件监听，不进行高频轮询。
 - 历史只在内存中，退出后清除；固定条目使用当前 Windows 用户的 DPAPI 加密保存。
 - 同一分区的条目可拖动排序：拖到目标卡片上方或下方换序，拖到中部左侧或右侧并排。已并排的条目拖到另一张卡片上即可交换左右位置。也可用并排按钮组合，先选择的在左、后选择的在右。固定区顺序和组合会随固定条目加密保存；普通历史顺序和组合随历史一起在退出时清除。
+- 条目卡片仅显示一行预览，点按可查看完整内容；复制、固定、并排、编辑和删除操作收在卡片右上角的竖三点菜单中。
 - 条目可分别复制或拖出。拖放清空旧格式后只设置 `text/plain`，使用 copy 语义，备注不会进入载荷。
 - 顶栏支持置顶、暂停监听、收起、主题和托盘操作；关闭时会先说明收起到托盘的行为。
 - 窗口可从右下角抓手拖动调整大小；拖动标题区移动窗口，条目区域单独用于文本拖放。
@@ -19,7 +20,9 @@ Windows WebView2 的 HTML5 拖放要求在 Tauri 配置中关闭 `dragDropEnable
 
 ![self-clip 主面板预览](docs/images/self-clip-preview.png)
 
-![并排条目的操作按钮单行预览](docs/images/paired-card-actions-preview.png)
+![并排条目的紧凑卡片预览](docs/images/paired-card-actions-preview.png)
+
+![卡片右上角竖三点操作菜单预览](docs/images/card-actions-menu-preview.png)
 
 ![收起到托盘与直接关闭确认框预览](docs/images/tray-confirmation-preview.png)
 

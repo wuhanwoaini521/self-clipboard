@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { DragEvent, FormEvent, JSX, KeyboardEvent, PointerEvent, ReactNode } from 'react'
+import type { DragEvent, FormEvent, JSX, KeyboardEvent, MouseEvent, PointerEvent, ReactNode } from 'react'
 import { listen } from '@tauri-apps/api/event'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { availableMonitors, getCurrentWindow, primaryMonitor } from '@tauri-apps/api/window'
@@ -19,6 +19,7 @@ import {
   LockKeyhole,
   Moon,
   MoreHorizontal,
+  MoreVertical,
   Pause,
   Pencil,
   Pin,
@@ -878,31 +879,62 @@ interface ClipCardProps {
 }
 
 function ClipCard({ item, pinned, revealed, copied, dragging, dropPosition, pairingTarget, pairingCandidate, paired, onDragStart, onDragOver, onDrop, onDragEnd, onCopy, onPin, onEdit, onDelete, onReveal, onPair, onDetails }: ClipCardProps): JSX.Element {
+  const [actionsOpen, setActionsOpen] = useState(false)
+  const [menuOpensUp, setMenuOpensUp] = useState(false)
+  const actionMenuRef = useRef<HTMLDivElement>(null)
   const preview = item.sensitive && !revealed ? maskSensitiveValue(item.value) : item.value
   const pairLabel = paired ? '取消并排显示' : pairingTarget ? '取消左侧选择' : pairingCandidate ? '放在右侧' : '选择为并排左侧'
+
+  useEffect(() => {
+    if (!actionsOpen) return
+    function closeOutside(event: globalThis.PointerEvent): void {
+      if (!(event.target instanceof Node) || !actionMenuRef.current?.contains(event.target)) setActionsOpen(false)
+    }
+    window.addEventListener('pointerdown', closeOutside)
+    return () => window.removeEventListener('pointerdown', closeOutside)
+  }, [actionsOpen])
+
   function stopCardKey(event: KeyboardEvent<HTMLButtonElement>): void {
     if (event.key === ' ') event.stopPropagation()
   }
 
+  function toggleActionMenu(event: MouseEvent<HTMLButtonElement>): void {
+    const scrollArea = event.currentTarget.closest('.pinned-list, .history-list')
+    const scrollBounds = scrollArea?.getBoundingClientRect()
+    const buttonBounds = event.currentTarget.getBoundingClientRect()
+    const availableTop = scrollBounds?.top ?? 0
+    const availableBottom = scrollBounds?.bottom ?? window.innerHeight
+    const estimatedMenuHeight = item.sensitive ? 184 : 155
+    const spaceAbove = buttonBounds.top - availableTop
+    const spaceBelow = availableBottom - buttonBounds.bottom
+    setMenuOpensUp(spaceBelow < estimatedMenuHeight && spaceAbove > spaceBelow)
+    setActionsOpen((open) => !open)
+  }
+
   return (
-    <article className={`clip-card${dragging ? ' is-dragging' : ''}${pairingTarget ? ' is-pairing-target' : ''}${dropPosition ? ` is-drop-${dropPosition}` : ''}`} draggable onDragStart={(event) => onDragStart(event, item)} onDragOver={onDragOver} onDrop={onDrop} onDragEnd={onDragEnd} title="拖到卡片上方或下方调整顺序；拖到中部左侧或右侧并排；已并排的条目拖到伙伴卡片可交换左右；拖出面板可复制文本" aria-label="可拖动条目：拖到上方或下方调整顺序，拖到中部左侧或右侧并排，拖到并排伙伴卡片交换左右位置">
+    <article className={`clip-card${dragging ? ' is-dragging' : ''}${actionsOpen ? ' is-menu-open' : ''}${pairingTarget ? ' is-pairing-target' : ''}${dropPosition ? ` is-drop-${dropPosition}` : ''}`} draggable onDragStart={(event) => onDragStart(event, item)} onDragOver={onDragOver} onDrop={onDrop} onDragEnd={onDragEnd} title="拖到卡片上方或下方调整顺序；拖到中部左侧或右侧并排；已并排的条目拖到伙伴卡片可交换左右；拖出面板可复制文本" aria-label="可拖动条目：拖到上方或下方调整顺序，拖到中部左侧或右侧并排，拖到并排伙伴卡片交换左右位置">
       <div className="card-heading">
         <div className="card-note-line">
-          <GripVertical className="card-grip" size={15} aria-hidden="true" />
+          <GripVertical className="card-grip" size={13} aria-hidden="true" />
           <strong className={item.note ? 'card-note' : 'card-note is-empty'}>{item.note || '未添加备注'}</strong>
           {item.sensitive && <span className="sensitive-tag" title="敏感内容"><LockKeyhole size={12} /></span>}
+          <div className="card-menu" ref={actionMenuRef}>
+            <button className={`card-menu-toggle${actionsOpen ? ' is-open' : ''}`} type="button" onClick={toggleActionMenu} aria-label="条目操作" title="条目操作" aria-haspopup="menu" aria-expanded={actionsOpen} data-no-drag>
+              <MoreVertical size={15} />
+            </button>
+            {actionsOpen && <div className={`card-actions${menuOpensUp ? ' opens-up' : ''}`} role="menu" aria-label="条目操作">
+              <button className={`card-action ${copied ? 'is-success' : ''}`} type="button" role="menuitem" onClick={() => { setActionsOpen(false); void onCopy(item) }} title={copied ? '已复制' : '复制实际值'} data-no-drag>{copied ? <Check size={14} /> : <Copy size={14} />}<span>{copied ? '已复制' : '复制实际值'}</span></button>
+              {item.sensitive && <button className="card-action" type="button" role="menuitem" onClick={() => { setActionsOpen(false); onReveal(item.id) }} title={revealed ? '立即遮挡' : '临时显示 8 秒'} data-no-drag>{revealed ? <EyeOff size={14} /> : <Eye size={14} />}<span>{revealed ? '立即遮挡' : '临时显示 8 秒'}</span></button>}
+              <button className={`card-action ${pinned ? 'is-pinned' : ''}`} type="button" role="menuitem" onClick={() => { setActionsOpen(false); onPin(item) }} title={pinned ? '取消固定' : '固定到常用'} data-no-drag><Pin size={14} /><span>{pinned ? '取消固定' : '固定到常用'}</span></button>
+              <button className={`card-action ${paired ? 'is-paired' : ''}${pairingTarget ? ' is-pairing-target' : ''}`} type="button" role="menuitem" onClick={() => { setActionsOpen(false); onPair() }} title={pairLabel} data-no-drag><Columns2 size={14} /><span>{pairLabel}</span></button>
+              <button className="card-action" type="button" role="menuitem" onClick={() => { setActionsOpen(false); onEdit(item) }} title="编辑条目" data-no-drag><Pencil size={14} /><span>编辑条目</span></button>
+              <button className="card-action is-danger" type="button" role="menuitem" onClick={() => { setActionsOpen(false); onDelete(item) }} title="删除条目" data-no-drag><Trash2 size={14} /><span>删除条目</span></button>
+            </div>}
+          </div>
         </div>
         <button className="card-preview" onClick={() => onDetails(item)} onKeyDown={stopCardKey} aria-label="查看完整内容" data-no-drag>
           {preview}
         </button>
-      </div>
-      <div className="card-actions" aria-label="条目操作">
-        <button className={`card-action ${copied ? 'is-success' : ''}`} onClick={() => void onCopy(item)} title={copied ? '已复制' : '复制实际值'} aria-label={copied ? '已复制' : '复制实际值'} data-no-drag>{copied ? <Check size={15} /> : <Copy size={15} />}</button>
-        {item.sensitive && <button className="card-action" onClick={() => onReveal(item.id)} title={revealed ? '立即遮挡' : '临时显示 8 秒'} aria-label={revealed ? '遮挡敏感内容' : '临时显示敏感内容'} data-no-drag>{revealed ? <EyeOff size={15} /> : <Eye size={15} />}</button>}
-        <button className={`card-action ${pinned ? 'is-pinned' : ''}`} onClick={() => onPin(item)} title={pinned ? '取消固定' : '固定到常用'} aria-label={pinned ? '取消固定' : '固定到常用'} data-no-drag><Pin size={15} /></button>
-        <button className={`card-action ${paired ? 'is-paired' : ''}${pairingTarget ? ' is-pairing-target' : ''}`} onClick={onPair} title={pairLabel} aria-label={pairLabel} data-no-drag><Columns2 size={15} /></button>
-        <button className="card-action" onClick={() => onEdit(item)} title="编辑条目" aria-label="编辑条目" data-no-drag><Pencil size={15} /></button>
-        <button className="card-action is-danger" onClick={() => onDelete(item)} title="删除条目" aria-label="删除条目" data-no-drag><Trash2 size={15} /></button>
       </div>
     </article>
   )
