@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SELFCLIP-DROP-SMOKE</title>
+    <style>
+      :root { color-scheme: light; font: 15px/1.5 "Segoe UI", "Microsoft YaHei", sans-serif; color: #1b252d; background: #f2f4f6; }
+      * { box-sizing: border-box; }
+      body { margin: 0; }
+      main { width: min(920px, calc(100% - 36px)); margin: 36px auto; }
+      header, section { margin-bottom: 16px; padding: 22px; border: 1px solid #dce2e7; border-radius: 12px; background: #fff; }
+      .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+      label { display: flex; flex-direction: column; gap: 8px; font-weight: 600; }
+      input, textarea, [contenteditable="true"] { width: 100%; min-height: 42px; border: 1px solid #aebbc5; border-radius: 7px; padding: 9px 11px; font: inherit; background: #fff; color: #1b252d; }
+      textarea, [contenteditable="true"] { min-height: 78px; }
+      .selection { display: flex; gap: 8px; }
+      button { padding: 9px 11px; font: inherit; }
+      :focus-visible { outline: 3px solid #4ab89e; outline-offset: 2px; }
+      @media (max-width: 680px) { .grid { grid-template-columns: 1fr; } }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <strong>仅开发验证：Windows 原生纯文本拖放</strong>
+        <p>拖入字段后检查是否出现文字。报告只显示载荷类型、文件数和长度，不回显具体内容。</p>
+      </header>
+      <section class="grid">
+        <label>普通文本框<input aria-label="普通文本框" value="普通输入" /></label>
+        <label>密码框<input aria-label="密码框" type="password" value="演示密码" /></label>
+        <label>多行文本框<textarea aria-label="多行文本框">第一行
+第二行</textarea></label>
+        <label>可编辑区域<div aria-label="可编辑区域" contenteditable="true">可编辑内容</div></label>
+        <label>光标与选区测试
+          <span class="selection"><input aria-label="选区测试框" value="before|after" /></span>
+        </label>
+      </section>
+      <section aria-live="polite"><strong>接收状态</strong><p id="drop-status">尚未触发 drop</p></section>
+    </main>
+    <script>
+      window.__selfClipLastDrop = null
+      document.addEventListener('dragover', (event) => event.preventDefault())
+      document.addEventListener('drop', (event) => {
+        const types = Array.from(event.dataTransfer.types)
+        const text = event.dataTransfer.getData('text/plain')
+        window.__selfClipLastDrop = {
+          types,
+          fileCount: event.dataTransfer.files.length,
+          text,
+          dropEffect: event.dataTransfer.dropEffect,
+          effectAllowed: event.dataTransfer.effectAllowed,
+          target: event.target instanceof HTMLElement ? event.target.getAttribute('aria-label') || event.target.tagName : 'unknown',
+          defaultPrevented: event.defaultPrevented,
+        }
+        document.querySelector('#drop-status').textContent = '类型：' + types.join(', ') + '；文件数：' +
+          window.__selfClipLastDrop.fileCount + '；文字长度：' + text.length
+      })
+    </script>
+  </body>
+</html>

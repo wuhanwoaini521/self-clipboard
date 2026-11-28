@@ -1,0 +1,60 @@
+import type { ClipItem } from '../types'
+
+export const MAX_ITEM_CHARS = 100_000
+export const HISTORY_LIMIT = 100
+const MASK = '••••••••••••'
+
+export function makeClipItem(value: string, now = new Date().toISOString()): ClipItem {
+  return {
+    id: crypto.randomUUID(),
+    value,
+    note: '',
+    sensitive: false,
+    pairId: null,
+    pairSide: null,
+    createdAt: now,
+    updatedAt: now,
+  }
+}
+
+export function clearItemPair(items: ClipItem[], itemId: string): ClipItem[] {
+  const pairId = items.find((item) => item.id === itemId)?.pairId
+  if (!pairId) return items
+  return items.map((item) => item.pairId === pairId ? { ...item, pairId: null, pairSide: null } : item)
+}
+
+export function pairItems(items: ClipItem[], leftId: string, rightId: string, pairId: string): ClipItem[] {
+  if (leftId === rightId) return items
+  const cleared = clearItemPair(clearItemPair(items, leftId), rightId)
+  return cleared.map((item): ClipItem => {
+    if (item.id === leftId) return { ...item, pairId, pairSide: 'left' }
+    if (item.id === rightId) return { ...item, pairId, pairSide: 'right' }
+    return item
+  })
+}
+
+export function collectClipboardText(
+  current: ClipItem[],
+  value: string,
+  now = new Date().toISOString(),
+): ClipItem[] {
+  if (value.length === 0 || value.length > MAX_ITEM_CHARS || current[0]?.value === value) {
+    return current
+  }
+  return [makeClipItem(value, now), ...current].slice(0, HISTORY_LIMIT)
+}
+
+export function matchesSearch(item: ClipItem, search: string): boolean {
+  const query = search.trim().toLocaleLowerCase()
+  return query.length === 0 || `${item.note}\n${item.value}`.toLocaleLowerCase().includes(query)
+}
+
+export function maskSensitiveValue(value: string): string {
+  return value.length === 0 ? '' : MASK
+}
+
+export function setPlainTextDragPayload(dataTransfer: DataTransfer, value: string): void {
+  dataTransfer.clearData()
+  dataTransfer.setData('text/plain', value)
+  dataTransfer.effectAllowed = 'copy'
+}

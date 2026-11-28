@@ -1,0 +1,782 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { DragEvent, FormEvent, JSX, KeyboardEvent, PointerEvent, ReactNode } from 'react'
+import { listen } from '@tauri-apps/api/event'
+import { invoke, isTauri } from '@tauri-apps/api/core'
+import { availableMonitors, getCurrentWindow, primaryMonitor } from '@tauri-apps/api/window'
+import { LogicalSize, PhysicalPosition, PhysicalSize } from '@tauri-apps/api/dpi'
+import {
+  AlertCircle,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Clock3,
+  Columns2,
+  Copy,
+  Eye,
+  EyeOff,
+  GripVertical,
+  HelpCircle,
+  LockKeyhole,
+  Moon,
+  MoreHorizontal,
+  Pause,
+  Pencil,
+  Pin,
+  Play,
+  Plus,
+  Search,
+  Sun,
+  Trash2,
+  X,
+} from 'lucide-react'
+import type { ClipItem, SettingsLoad } from './types'
+import {
+  collectClipboardText,
+  clearItemPair,
+  makeClipItem,
+  maskSensitiveValue,
+  matchesSearch,
+  MAX_ITEM_CHARS,
+  pairItems,
+  setPlainTextDragPayload,
+} from './lib/clip-utils'
+
+type DialogState =
+  | { kind: 'edit'; itemId?: string }
+  | { kind: 'details'; itemId: string }
+  | { kind: 'clear' }
+  | { kind: 'hide' }
+  | { kind: 'help' }
+  | { kind: 'exit' }
+  | null
+
+type PairSection = 'pinned' | 'history'
+interface PairSelection {
+  itemId: string
+  section: PairSection
+}
+
+interface Draft {
+  value: string
+  note: string
+  sensitive: boolean
+}
+
+const EMPTY_DRAFT: Draft = { value: '', note: '', sensitive: false }
+const MAX_PINNED_ITEMS = 200
+
+function keepWindowOnScreen(): Promise<void> {
+  return (async () => {
+    const appWindow = getCurrentWindow()
+    const [position, size, monitors] = await Promise.all([
+      appWindow.outerPosition(),
+      appWindow.outerSize(),
+      availableMonitors(),
+    ])
+    if (monitors.length === 0) return
+
+    const area = monitors.find((monitor) => {
+      const work = monitor.workArea
+      const overlapWidth = Math.max(0, Math.min(position.x + size.width, work.position.x + work.size.width) - Math.max(position.x, work.position.x))
+      const overlapHeight = Math.max(0, Math.min(position.y + size.height, work.position.y + work.size.height) - Math.max(position.y, work.position.y))
+      return overlapWidth * overlapHeight >= 8_000
+    })
+    if (area) return
+
+    const fallback = await primaryMonitor() ?? monitors[0]
+    if (!fallback) return
+    const work = fallback.workArea
+    const width = Math.min(size.width, Math.max(320, work.size.width - 32))
+    const height = Math.min(size.height, Math.max(180, work.size.height - 32))
+    const x = Math.max(work.position.x + 16, work.position.x + work.size.width - width - 16)
+    const y = work.position.y + 16
+    if (width !== size.width || height !== size.height) {
+      await appWindow.setSize(new PhysicalSize(width, height))
+    }
+    await appWindow.setPosition(new PhysicalPosition(x, y))
+  })()
+}
+
+function App(): JSX.Element {
+  const desktop = useMemo(() => isTauri(), [])
+  const [history, setHistory] = useState<ClipItem[]>([])
+  const [pinned, setPinned] = useState<ClipItem[]>([])
+  const [paused, setPaused] = useState(false)
+  const pausedRef = useRef(false)
+  const [alwaysOnTop, setAlwaysOnTop] = useState(true)
+  const [theme, setTheme] = useState<'dark' | 'light'>('dark')
+  const [collapsed, setCollapsed] = useState(false)
+  const [search, setSearch] = useState('')
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [dialog, setDialog] = useState<DialogState>(null)
+  const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT)
+  const [revealed, setRevealed] = useState<Record<string, boolean>>({})
+  const [detailVisible, setDetailVisible] = useState(false)
+  const [toast, setToast] = useState('')
+  const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [storageWarning, setStorageWarning] = useState('')
+  const [draggingId, setDraggingId] = useState<string | null>(null)
+  const [pairingTarget, setPairingTarget] = useState<PairSelection | null>(null)
+  const searchRef = useRef<HTMLInputElement>(null)
+  const expandedHeightRef = useRef(760)
+  const toastTimerRef = useRef<number | undefined>(undefined)
+  const detailRevealTimerRef = useRef<number | undefined>(undefined)
+  const revealTimersRef = useRef<Record<string, number>>({})
+
+  function showToast(message: string): void {
+    setToast(message)
+    if (toastTimerRef.current !== undefined) window.clearTimeout(toastTimerRef.current)
+    toastTimerRef.current = window.setTimeout(() => setToast(''), 2800)
+  }
+
+  function startWindowResize(event: PointerEvent<HTMLButtonElement>): void {
+    if (!desktop || event.button !== 0) return
+    event.preventDefault()
+    void getCurrentWindow().startResizeDragging('SouthEast').catch(() => showToast('窗口大小调整失败。'))
+  }
+
+  function receiveClipboardText(value: string): void {
+    if (pausedRef.current || value.length === 0) return
+    if (value.length > MAX_ITEM_CHARS) {
+      showToast('这段文字超过单条 10 万字符限制，未加入历史。')
+      return
+    }
+    setHistory((current) => collectClipboardText(current, value))
+  }
+
+  async function savePinned(items: ClipItem[]): Promise<void> {
+    if (!desktop) return
+    try {
+      await invoke('save_pinned_items', { items })
+      setStorageWarning('')
+    } catch (error) {
+      const message = typeof error === 'string' ? error : '固定条目未能写入磁盘。'
+      setStorageWarning(message)
+      showToast(`固定条目已留在当前会话，但保存失败：${message}`)
+    }
+  }
+
+  useEffect(() => {
+    let disposed = false
+    const cleanups: Array<() => void> = []
+    let geometryTimer: number | undefined
+
+    async function attach(promise: Promise<() => void>): Promise<void> {
+      const unlisten = await promise
+      if (disposed) unlisten()
+      else cleanups.push(unlisten)
+    }
+
+    async function initializeDesktop(): Promise<void> {
+      if (!desktop) return
+
+      await attach(listen<string>('clipboard-text', ({ payload }) => receiveClipboardText(payload)))
+      await attach(listen<string>('clipboard-error', ({ payload }) => showToast(payload)))
+      await attach(listen<string>('runtime-error', ({ payload }) => showToast(payload)))
+      await attach(listen('close-to-tray', () => setDialog({ kind: 'hide' })))
+
+      const [pinResult, settingsResult] = await Promise.allSettled([
+        invoke<ClipItem[]>('load_pinned_items'),
+        invoke<SettingsLoad>('load_app_settings'),
+      ])
+      if (disposed) return
+      const warnings: string[] = []
+      if (pinResult.status === 'fulfilled') setPinned(pinResult.value)
+      else warnings.push(typeof pinResult.reason === 'string' ? pinResult.reason : '固定条目读取失败，原文件已保留。')
+
+      const settings = settingsResult.status === 'fulfilled'
+        ? settingsResult.value
+        : { settings: { alwaysOnTop: true, geometry: null }, warning: typeof settingsResult.reason === 'string' ? settingsResult.reason : '应用设置读取失败。' }
+      if (settings.warning) warnings.push(settings.warning)
+      if (warnings.length > 0) {
+        setStorageWarning(warnings.join(' '))
+        showToast(warnings.join(' '))
+      }
+      setAlwaysOnTop(settings.settings.alwaysOnTop)
+
+      const appWindow = getCurrentWindow()
+      if (settings.settings.geometry) {
+        const geometry = settings.settings.geometry
+        await appWindow.setSize(new PhysicalSize(geometry.width, geometry.height))
+        await appWindow.setPosition(new PhysicalPosition(geometry.x, geometry.y))
+      }
+      await appWindow.setAlwaysOnTop(settings.settings.alwaysOnTop)
+      await keepWindowOnScreen()
+
+      await attach(appWindow.onMoved(scheduleSaveGeometry))
+      await attach(appWindow.onResized(scheduleSaveGeometry))
+      const pending = await invoke<string | null>('take_pending_clipboard')
+      if (pending !== null) receiveClipboardText(pending)
+      if (!disposed) await appWindow.show()
+    }
+
+    function scheduleSaveGeometry(): void {
+      if (geometryTimer !== undefined) window.clearTimeout(geometryTimer)
+      geometryTimer = window.setTimeout(async () => {
+        try {
+          await keepWindowOnScreen()
+          const appWindow = getCurrentWindow()
+          const [position, size] = await Promise.all([appWindow.outerPosition(), appWindow.outerSize()])
+          await invoke('save_window_geometry', { geometry: { x: position.x, y: position.y, width: size.width, height: size.height } })
+        } catch {
+          showToast('窗口位置未能保存；本次使用仍可继续。')
+        }
+      }, 450)
+    }
+
+    void initializeDesktop().catch((error: unknown) => {
+      const message = typeof error === 'string' ? error : '桌面功能初始化失败，请重新启动应用。'
+      showToast(message)
+      if (desktop) void getCurrentWindow().show().catch(() => showToast('窗口无法显示，请从系统托盘重新打开。'))
+    })
+
+    return () => {
+      disposed = true
+      for (const cleanup of cleanups) cleanup()
+      if (geometryTimer !== undefined) window.clearTimeout(geometryTimer)
+      if (toastTimerRef.current !== undefined) window.clearTimeout(toastTimerRef.current)
+      if (detailRevealTimerRef.current !== undefined) window.clearTimeout(detailRevealTimerRef.current)
+      for (const timer of Object.values(revealTimersRef.current)) window.clearTimeout(timer)
+    }
+  }, [desktop])
+
+  useEffect(() => {
+    pausedRef.current = paused
+  }, [paused])
+
+  useEffect(() => {
+    document.documentElement.dataset['theme'] = theme
+  }, [theme])
+
+  useEffect(() => {
+    function onKeyDown(event: globalThis.KeyboardEvent): void {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        searchRef.current?.focus()
+      }
+      if (event.key === 'Escape') {
+        setDialog(null)
+        setMenuOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  const visiblePinned = pinned.filter((item) => matchesSearch(item, search))
+  const visibleHistory = history.filter((item) => matchesSearch(item, search))
+  const dialogItem = dialog?.kind === 'edit' || dialog?.kind === 'details'
+    ? [...pinned, ...history].find((item) => item.id === dialog.itemId)
+    : undefined
+
+  function openEditor(item?: ClipItem): void {
+    setDraft(item ? { value: item.value, note: item.note, sensitive: item.sensitive } : EMPTY_DRAFT)
+    setDialog({ kind: 'edit', itemId: item?.id })
+  }
+
+  function handleSaveItem(event: FormEvent<HTMLFormElement>): void {
+    event.preventDefault()
+    if (draft.value.length === 0) {
+      showToast('內容不能為空。')
+      return
+    }
+    if (draft.value.length > MAX_ITEM_CHARS) {
+      showToast('单条内容不能超过 10 万字符。')
+      return
+    }
+    if (draft.note.length > 500) {
+      showToast('备注不能超过 500 个字符。')
+      return
+    }
+
+    const now = new Date().toISOString()
+    const isEditing = dialog?.kind === 'edit' && dialog.itemId !== undefined
+    const existing = isEditing ? [...pinned, ...history].find((item) => item.id === dialog.itemId) : undefined
+    const nextItem: ClipItem = existing
+      ? { ...existing, ...draft, updatedAt: now }
+      : { ...makeClipItem(draft.value, now), note: draft.note, sensitive: draft.sensitive }
+
+    if (isEditing && existing) {
+      const nextPinned = pinned.map((item) => item.id === nextItem.id ? nextItem : item)
+      const nextHistory = history.map((item) => item.id === nextItem.id ? nextItem : item)
+      setPinned(nextPinned)
+      setHistory(nextHistory)
+      if (pinned.some((item) => item.id === nextItem.id)) void savePinned(nextPinned)
+    } else {
+      setHistory((current) => [nextItem, ...current].slice(0, 100))
+    }
+    setDialog(null)
+    showToast(isEditing ? '内容已更新。' : '条目已添加。')
+  }
+
+  function togglePinned(item: ClipItem): void {
+    if (pinned.some((entry) => entry.id === item.id)) {
+      const unpairedPinned = clearItemPair(pinned, item.id)
+      const movedItem = unpairedPinned.find((entry) => entry.id === item.id) ?? item
+      const nextPinned = unpairedPinned.filter((entry) => entry.id !== item.id)
+      setPinned(nextPinned)
+      setHistory((current) => [movedItem, ...current.filter((entry) => entry.id !== item.id)].slice(0, 100))
+      void savePinned(nextPinned)
+      if (pairingTarget?.itemId === item.id) setPairingTarget(null)
+      showToast('已取消固定，条目回到本次历史。')
+      return
+    }
+    if (pinned.length >= MAX_PINNED_ITEMS) {
+      showToast(`最多固定 ${MAX_PINNED_ITEMS} 条内容。`)
+      return
+    }
+    const unpairedHistory = clearItemPair(history, item.id)
+    const movedItem = unpairedHistory.find((entry) => entry.id === item.id) ?? item
+    const nextPinned = [{ ...movedItem, pairId: null, pairSide: null }, ...pinned]
+    setPinned(nextPinned)
+    setHistory(unpairedHistory.filter((entry) => entry.id !== item.id))
+    void savePinned(nextPinned)
+    if (pairingTarget?.itemId === item.id) setPairingTarget(null)
+    showToast('已固定到常用条目。')
+  }
+
+  function deleteItem(item: ClipItem): void {
+    if (pinned.some((entry) => entry.id === item.id)) {
+      const nextPinned = clearItemPair(pinned, item.id).filter((entry) => entry.id !== item.id)
+      setPinned(nextPinned)
+      void savePinned(nextPinned)
+    } else {
+      setHistory((current) => clearItemPair(current, item.id).filter((entry) => entry.id !== item.id))
+    }
+    if (pairingTarget?.itemId === item.id) setPairingTarget(null)
+    if (dialog?.kind === 'details' && dialog.itemId === item.id) setDialog(null)
+    showToast('条目已删除。')
+  }
+
+  function requestPair(item: ClipItem, section: PairSection): void {
+    const collection = section === 'pinned' ? pinned : history
+    if (item.pairId) {
+      const next = clearItemPair(collection, item.id)
+      if (section === 'pinned') {
+        setPinned(next)
+        void savePinned(next)
+      } else {
+        setHistory(next)
+      }
+      setPairingTarget(null)
+      showToast('已取消并排显示。')
+      return
+    }
+
+    if (!pairingTarget) {
+      setPairingTarget({ itemId: item.id, section })
+      showToast('已选为左侧；再选择同一分区的右侧条目。')
+      return
+    }
+    if (pairingTarget.itemId === item.id) {
+      setPairingTarget(null)
+      showToast('已取消并排选择。')
+      return
+    }
+    if (pairingTarget.section !== section) {
+      showToast('请在同一分区内选择右侧条目。')
+      return
+    }
+
+    const next = pairItems(collection, pairingTarget.itemId, item.id, crypto.randomUUID())
+    if (section === 'pinned') {
+      setPinned(next)
+      void savePinned(next)
+    } else {
+      setHistory(next)
+    }
+    setPairingTarget(null)
+    showToast('已并排显示：先选的在左，后选的在右。')
+  }
+
+  async function copyItem(item: ClipItem): Promise<void> {
+    try {
+      if (desktop) {
+        await invoke('copy_text', { value: item.value, sensitive: item.sensitive })
+      } else if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(item.value)
+      } else {
+        throw new Error('当前浏览器未授予剪贴板写入权限。')
+      }
+      setCopiedId(item.id)
+      window.setTimeout(() => setCopiedId((current) => current === item.id ? null : current), 1300)
+    } catch {
+      showToast('复制失败，请检查剪贴板权限。')
+    }
+  }
+
+  function startDrag(event: DragEvent<HTMLElement>, item: ClipItem): void {
+    if (event.target instanceof Element && event.target.closest('button,[data-no-drag]')) {
+      event.preventDefault()
+      return
+    }
+    setPlainTextDragPayload(event.dataTransfer, item.value)
+    setDraggingId(item.id)
+  }
+
+  function closeDialog(): void {
+    setDialog(null)
+    setDetailVisible(false)
+    if (detailRevealTimerRef.current !== undefined) window.clearTimeout(detailRevealTimerRef.current)
+  }
+
+  function toggleDetailVisibility(): void {
+    const next = !detailVisible
+    setDetailVisible(next)
+    if (detailRevealTimerRef.current !== undefined) window.clearTimeout(detailRevealTimerRef.current)
+    if (next) {
+      detailRevealTimerRef.current = window.setTimeout(() => {
+        setDetailVisible(false)
+        detailRevealTimerRef.current = undefined
+      }, 8_000)
+    }
+  }
+
+  async function toggleAlwaysOnTop(): Promise<void> {
+    const next = !alwaysOnTop
+    setAlwaysOnTop(next)
+    if (!desktop) return
+    try {
+      await getCurrentWindow().setAlwaysOnTop(next)
+      await invoke('save_always_on_top', { enabled: next })
+    } catch {
+      showToast('置顶状态已应用，但未能保存到下次启动。')
+    }
+  }
+
+  async function toggleCollapsed(): Promise<void> {
+    const next = !collapsed
+    setCollapsed(next)
+    if (!desktop) return
+    try {
+      const appWindow = getCurrentWindow()
+      const scale = await appWindow.scaleFactor()
+      const size = await appWindow.innerSize()
+      const logical = size.toLogical(scale)
+      if (!next) expandedHeightRef.current = Math.max(560, logical.height)
+      await appWindow.setSize(new LogicalSize(logical.width, next ? 176 : Math.max(640, expandedHeightRef.current)))
+    } catch {
+      showToast('窗口大小调整失败，请从右下角拖动边框调整。')
+    }
+  }
+
+  function revealBriefly(itemId: string): void {
+    const next = !revealed[itemId]
+    const timer = revealTimersRef.current[itemId]
+    if (timer !== undefined) window.clearTimeout(timer)
+    setRevealed((current) => ({ ...current, [itemId]: next }))
+    if (next) {
+      revealTimersRef.current[itemId] = window.setTimeout(() => {
+        setRevealed((current) => ({ ...current, [itemId]: false }))
+        delete revealTimersRef.current[itemId]
+      }, 8_000)
+    } else {
+      delete revealTimersRef.current[itemId]
+    }
+  }
+
+  const filteredPinned = visiblePinned
+  const filteredHistory = visibleHistory
+  const hasResults = filteredPinned.length + filteredHistory.length > 0
+
+  function renderClipCard(item: ClipItem, pinnedSection: boolean): JSX.Element {
+    return <ClipCard
+      key={item.id}
+      item={item}
+      pinned={pinnedSection}
+      revealed={Boolean(revealed[item.id])}
+      copied={copiedId === item.id}
+      dragging={draggingId === item.id}
+      pairingTarget={pairingTarget?.itemId === item.id}
+      pairingCandidate={Boolean(pairingTarget && pairingTarget.itemId !== item.id && pairingTarget.section === (pinnedSection ? 'pinned' : 'history'))}
+      paired={Boolean(item.pairId)}
+      onDragStart={startDrag}
+      onDragEnd={() => setDraggingId(null)}
+      onCopy={copyItem}
+      onPin={togglePinned}
+      onEdit={openEditor}
+      onDelete={deleteItem}
+      onReveal={revealBriefly}
+      onPair={() => requestPair(item, pinnedSection ? 'pinned' : 'history')}
+      onDetails={(entry) => { setDetailVisible(false); setDialog({ kind: 'details', itemId: entry.id }) }}
+    />
+  }
+
+  function renderClipItems(items: ClipItem[], pinnedSection: boolean): ReactNode[] {
+    const consumed = new Set<string>()
+    return items.map((item) => {
+      if (consumed.has(item.id)) return null
+      const partner = item.pairId
+        ? items.find((candidate) => candidate.id !== item.id && candidate.pairId === item.pairId)
+        : undefined
+      if (partner && item.pairId) {
+        consumed.add(item.id)
+        consumed.add(partner.id)
+        const left = item.pairSide === 'left' ? item : partner
+        const right = left.id === item.id ? partner : item
+        return (
+          <div className="paired-row" role="group" aria-label="并排条目" key={item.pairId}>
+            {renderClipCard(left, pinnedSection)}
+            {renderClipCard(right, pinnedSection)}
+          </div>
+        )
+      }
+      consumed.add(item.id)
+      return renderClipCard(item, pinnedSection)
+    })
+  }
+
+  return (
+    <div className={`app-shell${collapsed ? ' is-collapsed' : ''}`}>
+      <header className="topbar">
+        <div className="brand-area">
+          <div className="window-drag-handle" data-tauri-drag-region title="拖动此处移动窗口" aria-hidden="true">
+            <GripVertical size={16} />
+          </div>
+          <div className="brand-copy" data-tauri-drag-region>
+            <strong data-tauri-drag-region>self-clip</strong>
+            <span data-tauri-drag-region>测试文本面板</span>
+          </div>
+        </div>
+        <nav className="toolbar" aria-label="窗口与监听设置">
+          <button className={`icon-button ${alwaysOnTop ? 'is-active' : ''}`} onClick={() => void toggleAlwaysOnTop()} aria-label={alwaysOnTop ? '取消置顶' : '置顶窗口'} title={alwaysOnTop ? '取消置顶' : '置顶窗口'}>
+            <Pin size={16} />
+          </button>
+          <button className={`icon-button ${paused ? 'is-warning' : ''}`} onClick={() => setPaused((value) => !value)} aria-label={paused ? '恢复剪贴板监听' : '暂停剪贴板监听'} title={paused ? '恢复监听' : '暂停监听'}>
+            {paused ? <Play size={16} /> : <Pause size={16} />}
+          </button>
+          <button className="icon-button" onClick={() => void toggleCollapsed()} aria-label={collapsed ? '展开面板' : '收起面板'} title={collapsed ? '展开' : '收起'}>
+            {collapsed ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
+          </button>
+          <div className="menu-wrap">
+            <button className="icon-button" onClick={() => setMenuOpen((value) => !value)} aria-label="更多选项" title="更多选项" aria-expanded={menuOpen}>
+              <MoreHorizontal size={17} />
+            </button>
+            {menuOpen && (
+              <div className="menu-popover" role="menu">
+                <button role="menuitem" onClick={() => { setTheme((value) => value === 'dark' ? 'light' : 'dark'); setMenuOpen(false) }}>
+                  {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
+                  切换到{theme === 'dark' ? '浅色' : '深色'}主题
+                </button>
+                <button role="menuitem" onClick={() => { setDialog({ kind: 'help' }); setMenuOpen(false) }}><HelpCircle size={15} />使用说明与限制</button>
+                <button role="menuitem" className="menu-danger" onClick={() => { setDialog({ kind: 'exit' }); setMenuOpen(false) }}><X size={15} />退出 self-clip</button>
+              </div>
+            )}
+          </div>
+          <button className="icon-button close-button" onClick={() => setDialog({ kind: 'hide' })} aria-label="收起到系统托盘" title="收起到系统托盘">
+            <X size={16} />
+          </button>
+        </nav>
+      </header>
+
+      {paused && <div className="paused-banner" role="status"><Pause size={13} />剪贴板监听已暂停</div>}
+      {storageWarning && <div className="storage-banner" role="status"><AlertCircle size={14} /><span>{storageWarning}</span></div>}
+
+      <section className="search-row" aria-label="搜索剪贴板条目">
+        <Search size={16} aria-hidden="true" />
+        <input ref={searchRef} value={search} onChange={(event) => setSearch(event.currentTarget.value)} placeholder="搜索备注或内容" aria-label="搜索备注或内容" />
+        <kbd>Ctrl K</kbd>
+      </section>
+
+      {pairingTarget && (
+        <div className="pairing-banner" role="status">
+          <Columns2 size={14} aria-hidden="true" />
+          <span>已选左侧条目；选择同一分区的另一项放在右侧。</span>
+          <button type="button" className="text-button" onClick={() => setPairingTarget(null)}>取消</button>
+        </div>
+      )}
+
+      {!collapsed ? (
+        <>
+          <section className="section-block pinned-section" aria-labelledby="pinned-heading">
+            <SectionHeading id="pinned-heading" title="常用条目" count={filteredPinned.length} icon={<Pin size={14} />} action={<button className="text-button" onClick={() => openEditor()}><Plus size={15} />新增</button>} />
+            <div className="item-list pinned-list">
+              {renderClipItems(filteredPinned, true)}
+              {filteredPinned.length === 0 && <div className="section-empty">{search ? '没有匹配的固定条目' : '固定的常用内容会显示在这里'}</div>}
+            </div>
+          </section>
+
+          <section className="section-block history-section" aria-labelledby="history-heading">
+            <SectionHeading id="history-heading" title="最近复制" count={filteredHistory.length} icon={<Clock3 size={14} />} action={history.length > 0 ? <button className="text-button muted-action" onClick={() => setDialog({ kind: 'clear' })}><Trash2 size={14} />清空</button> : null} />
+            <div className="item-list history-list">
+              {renderClipItems(filteredHistory, false)}
+              {filteredHistory.length === 0 && <div className="empty-state">
+                <div className="empty-icon"><Copy size={20} /></div>
+                <strong>{search ? '没有匹配内容' : paused ? '监听已暂停' : '等待复制文字'}</strong>
+                <span>{search ? '换个关键词试试。' : paused ? '恢复监听后，新复制的文本会出现在这里。' : '复制测试账号、地址或订单号，它会自动出现在这里。'}</span>
+                {!search && <button className="text-button" onClick={() => openEditor()}><Plus size={15} />手动添加一条</button>}
+              </div>}
+            </div>
+          </section>
+          {!hasResults && search && <p className="no-results">没有找到匹配的条目。</p>}
+          <footer className="status-footer">
+            <span className={paused ? 'status-indicator is-paused' : 'status-indicator'} />
+            <span>{paused ? '监听暂停' : desktop ? '监听中' : '开发预览'}</span>
+            <span className="footer-divider" />
+            <span>普通历史仅保留到退出</span>
+            <span className="footer-spacer" />
+            <button className="footer-add" onClick={() => openEditor()} aria-label="新增条目"><Plus size={15} /></button>
+          </footer>
+        </>
+      ) : (
+        <button className="collapsed-summary" onClick={() => void toggleCollapsed()}>
+          <span className={paused ? 'status-indicator is-paused' : 'status-indicator'} />
+          <span>{paused ? '监听已暂停' : '面板已收起'}</span>
+          <span>{pinned.length} 条常用 · {history.length} 条历史</span>
+          <ChevronDown size={16} />
+        </button>
+      )}
+
+      {toast && <div className="toast" role="status"><Check size={15} /><span>{toast}</span></div>}
+
+      <button className="resize-handle" type="button" aria-label="拖动调整窗口大小" title="拖动调整窗口大小" onPointerDown={startWindowResize} />
+
+      {dialog?.kind === 'edit' && (
+        <Modal title={dialog.itemId ? '编辑条目' : '新增条目'} onClose={closeDialog}>
+          <form className="editor-form" onSubmit={handleSaveItem}>
+            <label htmlFor="item-value">实际值</label>
+            <textarea id="item-value" autoFocus maxLength={MAX_ITEM_CHARS} value={draft.value} onChange={(event) => { const value = event.currentTarget.value; setDraft((current) => ({ ...current, value })) }} placeholder="输入要拖放或复制的文本" rows={5} />
+            <div className="field-hint">保留空格与换行；最多 100,000 个字符。</div>
+            <label htmlFor="item-note">备注 <span className="optional-label">可选</span></label>
+            <input id="item-note" maxLength={500} value={draft.note} onChange={(event) => { const note = event.currentTarget.value; setDraft((current) => ({ ...current, note })) }} placeholder="例如：测试账号 / 待付款订单" />
+            <label className="check-row"><input type="checkbox" checked={draft.sensitive} onChange={(event) => { const sensitive = event.currentTarget.checked; setDraft((current) => ({ ...current, sensitive })) }} /><LockKeyhole size={15} /><span>敏感内容，默认遮挡显示</span></label>
+            <div className="dialog-actions"><button type="button" className="button-secondary" onClick={closeDialog}>取消</button><button type="submit" className="button-primary">保存条目</button></div>
+          </form>
+        </Modal>
+      )}
+
+      {dialog?.kind === 'details' && dialogItem && (
+        <Modal title={dialogItem.note || '完整内容'} onClose={closeDialog}>
+          <div className="details-meta">
+            {dialogItem.sensitive && <span className="sensitive-tag"><LockKeyhole size={12} />敏感内容</span>}
+            <button className="text-button" onClick={toggleDetailVisibility}>{detailVisible ? <EyeOff size={14} /> : <Eye size={14} />}{detailVisible ? '8 秒后遮挡' : '显示 8 秒'}</button>
+          </div>
+          <pre className="detail-value">{dialogItem.sensitive && !detailVisible ? maskSensitiveValue(dialogItem.value) : dialogItem.value}</pre>
+          <div className="dialog-actions">
+            <button className="button-secondary" onClick={() => togglePinned(dialogItem)}><Pin size={15} />{pinned.some((item) => item.id === dialogItem.id) ? '取消固定' : '固定'}</button>
+            <button className="button-primary" onClick={() => void copyItem(dialogItem)}><Copy size={15} />复制实际值</button>
+          </div>
+        </Modal>
+      )}
+
+      {dialog?.kind === 'clear' && (
+        <ConfirmDialog title="清空普通历史？" description={`将删除 ${history.length} 条普通历史。常用固定条目不会改变。此操作无法撤销。`} cancelLabel="保留历史" confirmLabel="清空历史" onCancel={closeDialog} onConfirm={() => { setHistory([]); setPairingTarget((current) => current?.section === 'history' ? null : current); closeDialog(); showToast('普通历史已清空。') }} />
+      )}
+      {dialog?.kind === 'hide' && (
+        <ConfirmDialog title="收起到系统托盘？" description="收起后 self-clip 会继续在后台运行。使用托盘菜单可以重新打开面板或退出程序。" cancelLabel="继续使用" confirmLabel="收起到托盘" onCancel={closeDialog} onConfirm={() => { closeDialog(); if (desktop) void getCurrentWindow().hide().catch(() => showToast('收起失败，请从系统托盘重试。')) }} />
+      )}
+      {dialog?.kind === 'exit' && (
+        <ConfirmDialog title="退出 self-clip？" description="退出后普通历史将清除；固定条目会保留。" cancelLabel="继续使用" confirmLabel="退出应用" onCancel={closeDialog} onConfirm={() => { if (desktop) void invoke('exit_app').catch(() => showToast('退出应用失败。')); else closeDialog() }} />
+      )}
+      {dialog?.kind === 'help' && (
+        <Modal title="使用说明与限制" onClose={closeDialog}>
+          <div className="help-content">
+            <p>复制文字后会自动出现在“最近复制”。拖动条目时只发送其实际值；备注不会被拖出。敏感内容在界面遮挡，但复制和拖放仍使用实际值。</p>
+            <p>常用条目通过 Windows 用户级 DPAPI 加密保存；普通历史仅留在内存，退出后清除。</p>
+            <p>网页是否接受拖放由目标页面决定。普通文本框、密码框、文本区域及可编辑区域的行为可能不同；受控框架或页面脚本也可能拦截拖动。本工具不保证所有输入框兼容。</p>
+          </div>
+          <div className="dialog-actions"><button className="button-primary" onClick={closeDialog}>知道了</button></div>
+        </Modal>
+      )}
+    </div>
+  )
+}
+
+interface SectionHeadingProps {
+  id: string
+  title: string
+  count: number
+  icon: ReactNode
+  action: ReactNode
+}
+
+function SectionHeading({ id, title, count, icon, action }: SectionHeadingProps): JSX.Element {
+  return <div className="section-heading">
+    <div className="section-title" id={id}>{icon}<span>{title}</span><span className="count-pill">{count}</span></div>
+    {action}
+  </div>
+}
+
+interface ClipCardProps {
+  item: ClipItem
+  pinned: boolean
+  revealed: boolean
+  copied: boolean
+  dragging: boolean
+  pairingTarget: boolean
+  pairingCandidate: boolean
+  paired: boolean
+  onDragStart: (event: DragEvent<HTMLElement>, item: ClipItem) => void
+  onDragEnd: () => void
+  onCopy: (item: ClipItem) => Promise<void>
+  onPin: (item: ClipItem) => void
+  onEdit: (item: ClipItem) => void
+  onDelete: (item: ClipItem) => void
+  onReveal: (itemId: string) => void
+  onPair: () => void
+  onDetails: (item: ClipItem) => void
+}
+
+function ClipCard({ item, pinned, revealed, copied, dragging, pairingTarget, pairingCandidate, paired, onDragStart, onDragEnd, onCopy, onPin, onEdit, onDelete, onReveal, onPair, onDetails }: ClipCardProps): JSX.Element {
+  const preview = item.sensitive && !revealed ? maskSensitiveValue(item.value) : item.value
+  const pairLabel = paired ? '取消并排显示' : pairingTarget ? '取消左侧选择' : pairingCandidate ? '放在右侧' : '选择为并排左侧'
+  function stopCardKey(event: KeyboardEvent<HTMLButtonElement>): void {
+    if (event.key === ' ') event.stopPropagation()
+  }
+
+  return (
+    <article className={`clip-card${dragging ? ' is-dragging' : ''}${pairingTarget ? ' is-pairing-target' : ''}`} draggable onDragStart={(event) => onDragStart(event, item)} onDragEnd={onDragEnd} aria-label="可拖动文本条目">
+      <div className="card-heading">
+        <div className="card-note-line">
+          <GripVertical className="card-grip" size={15} aria-hidden="true" />
+          <strong className={item.note ? 'card-note' : 'card-note is-empty'}>{item.note || '未添加备注'}</strong>
+          {item.sensitive && <span className="sensitive-tag" title="敏感内容"><LockKeyhole size={12} /></span>}
+        </div>
+        <button className="card-preview" onClick={() => onDetails(item)} onKeyDown={stopCardKey} aria-label="查看完整内容" data-no-drag>
+          {preview}
+        </button>
+      </div>
+      <div className="card-actions" aria-label="条目操作">
+        <button className={`card-action ${copied ? 'is-success' : ''}`} onClick={() => void onCopy(item)} title={copied ? '已复制' : '复制实际值'} aria-label={copied ? '已复制' : '复制实际值'} data-no-drag>{copied ? <Check size={15} /> : <Copy size={15} />}</button>
+        {item.sensitive ? <button className="card-action" onClick={() => onReveal(item.id)} title={revealed ? '立即遮挡' : '临时显示 8 秒'} aria-label={revealed ? '遮挡敏感内容' : '临时显示敏感内容'} data-no-drag>{revealed ? <EyeOff size={15} /> : <Eye size={15} />}</button> : <span className="card-action-placeholder" aria-hidden="true" />}
+        <button className={`card-action ${pinned ? 'is-pinned' : ''}`} onClick={() => onPin(item)} title={pinned ? '取消固定' : '固定到常用'} aria-label={pinned ? '取消固定' : '固定到常用'} data-no-drag><Pin size={15} /></button>
+        <button className={`card-action ${paired ? 'is-paired' : ''}${pairingTarget ? ' is-pairing-target' : ''}`} onClick={onPair} title={pairLabel} aria-label={pairLabel} data-no-drag><Columns2 size={15} /></button>
+        <button className="card-action" onClick={() => onEdit(item)} title="编辑条目" aria-label="编辑条目" data-no-drag><Pencil size={15} /></button>
+        <button className="card-action is-danger" onClick={() => onDelete(item)} title="删除条目" aria-label="删除条目" data-no-drag><Trash2 size={15} /></button>
+      </div>
+    </article>
+  )
+}
+
+interface ModalProps {
+  title: string
+  onClose: () => void
+  children: ReactNode
+}
+
+function Modal({ title, onClose, children }: ModalProps): JSX.Element {
+  return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+    <section className="modal" role="dialog" aria-modal="true" aria-label={title}>
+      <header className="modal-header"><h2>{title}</h2><button className="icon-button" onClick={onClose} aria-label="关闭对话框"><X size={17} /></button></header>
+      {children}
+    </section>
+  </div>
+}
+
+interface ConfirmDialogProps {
+  title: string
+  description: string
+  cancelLabel: string
+  confirmLabel: string
+  onCancel: () => void
+  onConfirm: () => void
+}
+
+function ConfirmDialog({ title, description, cancelLabel, confirmLabel, onCancel, onConfirm }: ConfirmDialogProps): JSX.Element {
+  return <Modal title={title} onClose={onCancel}>
+    <div className="confirm-copy"><span className="confirm-icon"><AlertCircle size={18} /></span><p>{description}</p></div>
+    <div className="dialog-actions"><button className="button-secondary" onClick={onCancel}>{cancelLabel}</button><button className="button-primary" onClick={onConfirm}>{confirmLabel}</button></div>
+  </Modal>
+}
+
+export default App
