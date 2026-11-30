@@ -313,16 +313,14 @@ function App(): JSX.Element {
       const pending = await invoke<string | null>('take_pending_clipboard')
       if (pending !== null) receiveClipboardText(pending)
       if (!disposed) await appWindow.show()
+      if (!disposed) await invoke('enable_edge_hide')
     }
 
     function scheduleSaveGeometry(): void {
       if (geometryTimer !== undefined) window.clearTimeout(geometryTimer)
       geometryTimer = window.setTimeout(async () => {
         try {
-          await keepWindowOnScreen()
-          const appWindow = getCurrentWindow()
-          const [position, size] = await Promise.all([appWindow.outerPosition(), appWindow.outerSize()])
-          await invoke('save_window_geometry', { geometry: { x: position.x, y: position.y, width: size.width, height: size.height } })
+          await invoke('save_window_geometry')
         } catch {
           showToast('窗口位置未能保存；本次使用仍可继续。')
         }
@@ -353,6 +351,12 @@ function App(): JSX.Element {
       () => saveHistory(itemsToSave),
     )
   }, [desktop, history, historyLoaded])
+
+  useEffect(() => {
+    if (!desktop) return
+    void invoke('set_edge_hide_blocked', { blocked: dialog !== null || menuOpen || draggingId !== null })
+      .catch(() => showToast('贴边隐藏状态更新失败。'))
+  }, [desktop, dialog, menuOpen, draggingId])
 
   useEffect(() => {
     pausedRef.current = paused
@@ -874,6 +878,7 @@ function App(): JSX.Element {
           <div className="help-content">
             <p>复制文字后会自动出现在“最近复制”。拖动条目时只发送其实际值；备注不会被拖出。敏感内容在界面遮挡，但复制和拖放仍使用实际值。</p>
             <p>最近 100 条普通历史和常用条目都会跨重启保存，并使用 Windows 用户级 DPAPI 加密。敏感遮挡只影响显示，不改变实际值。</p>
+            <p>将窗口拖到屏幕左、右或上边缘，鼠标移开后自动隐藏；移到留下的窄边即可展开。拖离边缘可取消贴边隐藏，托盘菜单“显示面板”也可展开。多屏之间的接缝不自动隐藏。</p>
             <p>网页是否接受拖放由目标页面决定。普通文本框、密码框、文本区域及可编辑区域的行为可能不同；受控框架或页面脚本也可能拦截拖动。本工具不保证所有输入框兼容。</p>
           </div>
           <div className="dialog-actions"><button className="button-primary" onClick={closeDialog}>知道了</button></div>

@@ -1,4 +1,5 @@
 mod clipboard;
+mod edge_hide;
 mod storage;
 
 use tauri::{
@@ -42,8 +43,8 @@ fn save_always_on_top(app: AppHandle, enabled: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn save_window_geometry(app: AppHandle, geometry: WindowGeometry) -> Result<(), String> {
-    storage::save_window_geometry(&app, geometry)
+fn save_window_geometry(app: AppHandle) -> Result<(), String> {
+    persist_window_geometry(&app)
 }
 
 #[tauri::command]
@@ -83,8 +84,8 @@ fn exit_app(app: AppHandle) -> Result<(), String> {
 
 fn persist_window_geometry(app: &AppHandle) -> Result<(), String> {
     let window = app.get_webview_window("main").ok_or_else(|| "面板窗口不存在。".to_owned())?;
-    let position = window.outer_position().map_err(|error| format!("无法读取窗口位置：{error}"))?;
-    let size = window.outer_size().map_err(|error| format!("无法读取窗口大小：{error}"))?;
+    let position = edge_hide::visible_position(app, window.outer_position().map_err(|error| format!("无法读取窗口位置：{error}"))?);
+    let size = window.inner_size().map_err(|error| format!("无法读取窗口大小：{error}"))?;
     storage::save_window_geometry(app, WindowGeometry {
         x: position.x,
         y: position.y,
@@ -105,7 +106,10 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => {
                 if let Some(window) = app.get_webview_window("main") {
-                    if let Err(error) = window.show().and_then(|_| window.set_focus()) {
+                    let result = edge_hide::reveal(app).and_then(|_| {
+                        window.show().and_then(|_| window.set_focus()).map_err(|error| error.to_string())
+                    });
+                    if let Err(error) = result {
                         let _ = app.emit("runtime-error", format!("无法显示 self-clip 面板：{error}"));
                     }
                 }
@@ -125,6 +129,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 pub fn run() {
     let app = tauri::Builder::default()
         .manage(ClipboardState::default())
+        .manage(edge_hide::State::default())
         .plugin(tauri_plugin_clipboard_manager::init())
         .invoke_handler(tauri::generate_handler![
             load_pinned_items,
@@ -134,6 +139,8 @@ pub fn run() {
             load_app_settings,
             save_always_on_top,
             save_window_geometry,
+            edge_hide::enable_edge_hide,
+            edge_hide::set_edge_hide_blocked,
             take_pending_clipboard,
             copy_text,
             exit_app
@@ -141,6 +148,7 @@ pub fn run() {
         .setup(|app| {
             clipboard::start_listener(app.handle().clone()).map_err(std::io::Error::other)?;
             build_tray(app)?;
+            edge_hide::start(app.handle().clone())?;
             Ok(())
         })
         .on_window_event(|window, event| {
