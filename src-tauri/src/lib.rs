@@ -5,7 +5,8 @@ mod storage;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
-    AppHandle, Emitter, Manager,
+    window::{Effect, EffectsBuilder},
+    AppHandle, Emitter, Manager, WebviewWindow,
 };
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
@@ -82,6 +83,12 @@ fn exit_app(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn apply_acrylic_glass(window: &WebviewWindow) {
+    if let Err(error) = window.set_effects(EffectsBuilder::new().effect(Effect::Acrylic).build()) {
+        eprintln!("self-clip could not enable acrylic glass: {error}");
+    }
+}
+
 fn persist_window_geometry(app: &AppHandle) -> Result<(), String> {
     let window = app.get_webview_window("main").ok_or_else(|| "面板窗口不存在。".to_owned())?;
     let position = edge_hide::visible_position(app, window.outer_position().map_err(|error| format!("无法读取窗口位置：{error}"))?);
@@ -106,6 +113,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => {
                 if let Some(window) = app.get_webview_window("main") {
+                    apply_acrylic_glass(&window);
                     let result = edge_hide::reveal(app).and_then(|_| {
                         window.show().and_then(|_| window.set_focus()).map_err(|error| error.to_string())
                     });
@@ -148,6 +156,9 @@ pub fn run() {
         .setup(|app| {
             clipboard::start_listener(app.handle().clone()).map_err(std::io::Error::other)?;
             build_tray(app)?;
+            if let Some(window) = app.get_webview_window("main") {
+                apply_acrylic_glass(&window);
+            }
             edge_hide::start(app.handle().clone())?;
             Ok(())
         })

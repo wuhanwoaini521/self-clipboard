@@ -185,6 +185,7 @@ function App(): JSX.Element {
   const [storageWarning, setStorageWarning] = useState('')
   const [dropTarget, setDropTarget] = useState<CardDropTarget | null>(null)
   const [pairingTarget, setPairingTarget] = useState<PairSelection | null>(null)
+  const [isDragging, setIsDragging] = useState(false)
   const draggingIdRef = useRef<string | null>(null)
   const draggingSectionRef = useRef<PairSection | null>(null)
   const pinnedRef = useRef<ClipItem[]>([])
@@ -354,9 +355,9 @@ function App(): JSX.Element {
 
   useEffect(() => {
     if (!desktop) return
-    void invoke('set_edge_hide_blocked', { blocked: dialog !== null || menuOpen || draggingId !== null })
+    void invoke('set_edge_hide_blocked', { blocked: dialog !== null || menuOpen || isDragging })
       .catch(() => showToast('贴边隐藏状态更新失败。'))
-  }, [desktop, dialog, menuOpen, draggingId])
+  }, [desktop, dialog, menuOpen, isDragging])
 
   useEffect(() => {
     pausedRef.current = paused
@@ -531,6 +532,7 @@ function App(): JSX.Element {
     setPlainTextDragPayload(event.dataTransfer, item.value)
     draggingIdRef.current = item.id
     draggingSectionRef.current = section
+    setIsDragging(true)
   }
 
   function dragOverCard(event: DragEvent<HTMLElement>, item: ClipItem, section: PairSection): void {
@@ -610,6 +612,7 @@ function App(): JSX.Element {
     draggingIdRef.current = null
     draggingSectionRef.current = null
     setDropTarget(null)
+    setIsDragging(false)
   }
 
   function closeDialog(): void {

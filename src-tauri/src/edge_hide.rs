@@ -110,6 +110,9 @@ pub fn set_edge_hide_blocked(app: AppHandle, blocked: bool) {
 
 #[tauri::command]
 pub fn enable_edge_hide(app: AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        crate::apply_acrylic_glass(&window);
+    }
     app.state::<State>()
         .lock()
         .unwrap_or_else(|error| error.into_inner())
