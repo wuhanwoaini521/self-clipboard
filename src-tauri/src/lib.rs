@@ -44,6 +44,11 @@ fn save_always_on_top(app: AppHandle, enabled: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn save_theme(app: AppHandle, theme: storage::AppTheme) -> Result<(), String> {
+    storage::save_theme(&app, theme)
+}
+
+#[tauri::command]
 fn save_window_geometry(app: AppHandle) -> Result<(), String> {
     persist_window_geometry(&app)
 }
@@ -126,7 +131,15 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
                 if let Err(error) = persist_window_geometry(app) {
                     let _ = app.emit("runtime-error", error);
                 }
-                app.exit(0);
+                let handle = app.clone();
+                if handle.emit("request-exit", ()).is_err() {
+                    handle.exit(0);
+                    return;
+                }
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(2_000));
+                    handle.exit(0);
+                });
             }
             _ => {}
         })
@@ -146,6 +159,7 @@ pub fn run() {
             save_history_items,
             load_app_settings,
             save_always_on_top,
+            save_theme,
             save_window_geometry,
             edge_hide::enable_edge_hide,
             edge_hide::set_edge_hide_blocked,

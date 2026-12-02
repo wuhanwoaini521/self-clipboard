@@ -9,18 +9,20 @@
 
 ## 检查结果
 
+2026-12-01 修正退出文案与落盘、贴边展开重施 Acrylic、卡片菜单屏蔽贴边隐藏，并持久化主题。退出确认改为说明历史会保留；`exit_app` 前会等待并再写一次历史。贴边悬停展开、显示器丢失恢复、窗口被移出隐藏位时会重新施加毛玻璃。卡片操作菜单打开期间不会自动隐藏。`validation/smoke.mjs` 改为先打开「条目操作」再点菜单项（「临时显示 8 秒」「立即遮挡」等）。设置中的 `theme` 对旧 `settings.json` 缺省为深色。窗口几何校验与 `minWidth` 对齐为 340。
+
 2026-11-30 新增贴边隐藏：Rust 10 项测试和前端 5 项测试通过，生产前端、Windows release、NSIS 和 MSI 构建通过。双屏（左屏 100%、主屏 125% 缩放）原生窗口测试已验证桌面外侧左、右、上边缘隐藏及悬停展开，拖离边缘后保持显示，隐藏时保存展开位置；内部屏幕接缝不隐藏。诊断使用 Playwright 1.62 连接实际 WebView2。自动化使用合成鼠标移动，日常手动拖动体验仍需人工确认。
 
-2026-11-28 UI 调整后，生产前端构建及 Playwright 1.62 UI smoke 通过。340px 下并排条目的六个操作按两行排列，普通条目预留显示按钮位置，与敏感条目的操作对齐。已检查并排截图。此次 UI 调整尚未重新生成 Windows 安装包。
+2026-11-28 UI 调整后，生产前端构建及 Playwright 1.62 UI smoke 通过。卡片操作已收进右上角菜单；340px 下并排条目不应横向溢出。已检查并排截图。此次 UI 调整尚未重新生成 Windows 安装包。
 
 ### 工程与界面
 
 - `pnpm typecheck`：通过。
 - `pnpm test`：5 个前端单元测试通过。
-- `cargo test --manifest-path src-tauri/Cargo.toml`：7 个 Windows Rust 测试通过，覆盖 DPAPI 往返、原子替换、限长和旧固定条目格式兼容。
+- `cargo test --manifest-path src-tauri/Cargo.toml`：12 个 Windows Rust 测试通过，覆盖 DPAPI 往返、原子替换、限长、旧固定条目格式兼容、贴边位置计算、旧设置缺主题字段，以及窗口最小尺寸校验。
 - `pnpm build`：生产前端构建通过；开发验证页不打入 `dist/`。
 - `pnpm tauri build`：Windows release、NSIS 和 MSI 构建通过。
-- Playwright UI smoke：添加、敏感值遮挡、复制/拖放载荷、固定、清空范围、主题、340px 宽度、缩放抓手和手动并排顺序检查通过。
+- Playwright UI smoke：添加、经卡片菜单的敏感值遮挡、复制/拖放载荷、固定、清空范围、主题、340px 宽度、缩放抓手和手动并排顺序检查通过。
 - Tauri 桌面窗口已启动；125% 缩放下主界面在可视范围内，无横向或纵向溢出。
 
 ### Chrome / Edge 目标页面

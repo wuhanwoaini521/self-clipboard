@@ -86,14 +86,18 @@ pub fn visible_position(app: &AppHandle, actual: PhysicalPosition<i32>) -> Physi
     }
 }
 
+fn restore_visible(window: &tauri::WebviewWindow, x: i32, y: i32) -> tauri::Result<()> {
+    window.set_position(PhysicalPosition::new(x, y))?;
+    crate::apply_acrylic_glass(window);
+    Ok(())
+}
+
 pub fn reveal(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<State>();
     let mut state = state.lock().unwrap_or_else(|error| error.into_inner());
     if let Some((shown, _)) = state.hidden {
         let window = app.get_webview_window("main").ok_or("面板窗口不存在。")?;
-        window
-            .set_position(PhysicalPosition::new(shown.x, shown.y))
-            .map_err(|e| e.to_string())?;
+        restore_visible(&window, shown.x, shown.y).map_err(|error| error.to_string())?;
         state.hidden = None;
     }
     state.idle_since = Instant::now();
@@ -173,14 +177,17 @@ fn tick(app: &AppHandle) -> tauri::Result<()> {
                 .or_else(|| monitors.first().cloned())
             {
                 let work = work_rect(&monitor);
-                window.set_position(PhysicalPosition::new(work.x, work.y))?;
+                restore_visible(&window, work.x, work.y)?;
+            } else {
+                crate::apply_acrylic_glass(&window);
             }
             state.hidden = None;
         } else if rect != hidden {
             // Windows or the user moved/resized the window while it was tucked away.
+            crate::apply_acrylic_glass(&window);
             state.hidden = None;
         } else if rect.contains(cursor.x, cursor.y) || state.blocked {
-            window.set_position(PhysicalPosition::new(shown.x, shown.y))?;
+            restore_visible(&window, shown.x, shown.y)?;
             state.hidden = None;
         }
         state.idle_since = Instant::now();

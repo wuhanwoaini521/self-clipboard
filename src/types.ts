@@ -16,8 +16,11 @@ export interface WindowGeometry {
   height: number
 }
 
+export type AppTheme = 'dark' | 'light'
+
 export interface AppSettings {
   alwaysOnTop: boolean
+  theme: AppTheme
   geometry: WindowGeometry | null
 }
 

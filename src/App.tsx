@@ -97,7 +97,7 @@ function keepWindowOnScreen(): Promise<void> {
     const fallback = await primaryMonitor() ?? monitors[0]
     if (!fallback) return
     const work = fallback.workArea
-    const width = Math.min(size.width, Math.max(320, work.size.width - 32))
+    const width = Math.min(size.width, Math.max(340, work.size.width - 32))
     const height = Math.min(size.height, Math.max(180, work.size.height - 32))
     const x = Math.max(work.position.x + 16, work.position.x + work.size.width - width - 16)
     const y = work.position.y + 16
@@ -186,15 +186,19 @@ function App(): JSX.Element {
   const [dropTarget, setDropTarget] = useState<CardDropTarget | null>(null)
   const [pairingTarget, setPairingTarget] = useState<PairSelection | null>(null)
   const [isDragging, setIsDragging] = useState(false)
+  const [cardMenuOpen, setCardMenuOpen] = useState(false)
   const draggingIdRef = useRef<string | null>(null)
   const draggingSectionRef = useRef<PairSection | null>(null)
   const pinnedRef = useRef<ClipItem[]>([])
+  const historyRef = useRef<ClipItem[]>([])
   const historySaveQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const quitAppRef = useRef<() => Promise<void>>(async () => {})
   const searchRef = useRef<HTMLInputElement>(null)
   const expandedHeightRef = useRef(760)
   const toastTimerRef = useRef<number | undefined>(undefined)
   const detailRevealTimerRef = useRef<number | undefined>(undefined)
   const revealTimersRef = useRef<Record<string, number>>({})
+  historyRef.current = history
 
   function setHistory(nextItems: ClipItem[] | ((current: ClipItem[]) => ClipItem[])): void {
     setHistoryState((current) => {
@@ -258,6 +262,17 @@ function App(): JSX.Element {
     }
   }
 
+  async function flushAndExit(): Promise<void> {
+    try {
+      await historySaveQueueRef.current.catch(() => undefined)
+      if (historyLoaded) await saveHistory(historyRef.current)
+      await invoke('exit_app')
+    } catch {
+      showToast('退出应用失败。')
+    }
+  }
+  quitAppRef.current = flushAndExit
+
   useEffect(() => {
     let disposed = false
     const cleanups: Array<() => void> = []
@@ -271,6 +286,7 @@ function App(): JSX.Element {
 
     async function initializeDesktop(): Promise<void> {
       if (!desktop) return
+      await attach(listen('request-exit', () => { void quitAppRef.current() }))
 
       const [pinResult, historyResult, settingsResult] = await Promise.allSettled([
         invoke<ClipItem[]>('load_pinned_items'),
@@ -292,13 +308,14 @@ function App(): JSX.Element {
 
       const settings = settingsResult.status === 'fulfilled'
         ? settingsResult.value
-        : { settings: { alwaysOnTop: true, geometry: null }, warning: typeof settingsResult.reason === 'string' ? settingsResult.reason : '应用设置读取失败。' }
+        : { settings: { alwaysOnTop: true, theme: 'dark', geometry: null }, warning: typeof settingsResult.reason === 'string' ? settingsResult.reason : '应用设置读取失败。' }
       if (settings.warning) warnings.push(settings.warning)
       if (warnings.length > 0) {
         setStorageWarning(warnings.join(' '))
         showToast(warnings.join(' '))
       }
       setAlwaysOnTop(settings.settings.alwaysOnTop)
+      setTheme(settings.settings.theme === 'light' ? 'light' : 'dark')
 
       const appWindow = getCurrentWindow()
       if (settings.settings.geometry) {
@@ -355,9 +372,9 @@ function App(): JSX.Element {
 
   useEffect(() => {
     if (!desktop) return
-    void invoke('set_edge_hide_blocked', { blocked: dialog !== null || menuOpen || isDragging })
+    void invoke('set_edge_hide_blocked', { blocked: dialog !== null || menuOpen || isDragging || cardMenuOpen })
       .catch(() => showToast('贴边隐藏状态更新失败。'))
-  }, [desktop, dialog, menuOpen, isDragging])
+  }, [desktop, dialog, menuOpen, isDragging, cardMenuOpen])
 
   useEffect(() => {
     pausedRef.current = paused
@@ -396,7 +413,7 @@ function App(): JSX.Element {
   function handleSaveItem(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault()
     if (draft.value.length === 0) {
-      showToast('內容不能為空。')
+      showToast('内容不能为空。')
       return
     }
     if (draft.value.length > MAX_ITEM_CHARS) {
@@ -622,7 +639,7 @@ function App(): JSX.Element {
   }
 
   function quitApp(): void {
-    if (desktop) void invoke('exit_app').catch(() => showToast('退出应用失败。'))
+    if (desktop) void quitAppRef.current()
     else closeDialog()
   }
 
@@ -647,6 +664,18 @@ function App(): JSX.Element {
       await invoke('save_always_on_top', { enabled: next })
     } catch {
       showToast('置顶状态已应用，但未能保存到下次启动。')
+    }
+  }
+
+  async function toggleTheme(): Promise<void> {
+    const next = theme === 'dark' ? 'light' : 'dark'
+    setTheme(next)
+    setMenuOpen(false)
+    if (!desktop) return
+    try {
+      await invoke('save_theme', { theme: next })
+    } catch {
+      showToast('主题已切换，但未能保存到下次启动。')
     }
   }
 
@@ -708,6 +737,7 @@ function App(): JSX.Element {
       onReveal={revealBriefly}
       onPair={() => requestPair(item, pinnedSection ? 'pinned' : 'history')}
       onDetails={(entry) => { setDetailVisible(false); setDialog({ kind: 'details', itemId: entry.id }) }}
+      onMenuOpenChange={setCardMenuOpen}
     />
   }
 
@@ -762,7 +792,7 @@ function App(): JSX.Element {
             </button>
             {menuOpen && (
               <div className="menu-popover" role="menu">
-                <button role="menuitem" onClick={() => { setTheme((value) => value === 'dark' ? 'light' : 'dark'); setMenuOpen(false) }}>
+                <button role="menuitem" onClick={() => { void toggleTheme() }}>
                   {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
                   切换到{theme === 'dark' ? '浅色' : '深色'}主题
                 </button>
@@ -871,16 +901,16 @@ function App(): JSX.Element {
         <ConfirmDialog title="清空普通历史？" description={`将删除 ${history.length} 条普通历史。常用固定条目不会改变。此操作无法撤销。`} cancelLabel="保留历史" confirmLabel="清空历史" onCancel={closeDialog} onConfirm={() => { setHistory([]); setPairingTarget((current) => current?.section === 'history' ? null : current); closeDialog(); showToast('普通历史已清空。') }} />
       )}
       {dialog?.kind === 'hide' && (
-        <ConfirmDialog title="收起到系统托盘？" description="收起后 self-clip 会继续在后台运行。直接关闭会退出应用并清除普通历史，固定条目会保留。" cancelLabel="继续使用" extraAction={{ label: '直接关闭', onClick: quitApp }} confirmLabel="收起到托盘" onCancel={closeDialog} onConfirm={() => { closeDialog(); if (desktop) void getCurrentWindow().hide().catch(() => showToast('收起失败，请从系统托盘重试。')) }} />
+        <ConfirmDialog title="收起到系统托盘？" description="收起后 self-clip 会继续在后台运行。直接关闭会退出应用；普通历史和固定条目都会保留。" cancelLabel="继续使用" extraAction={{ label: '直接关闭', onClick: quitApp }} confirmLabel="收起到托盘" onCancel={closeDialog} onConfirm={() => { closeDialog(); if (desktop) void invoke('save_window_geometry').catch(() => showToast('窗口位置未能保存；本次使用仍可继续。')).finally(() => getCurrentWindow().hide().catch(() => showToast('收起失败，请从系统托盘重试。'))) }} />
       )}
       {dialog?.kind === 'exit' && (
-        <ConfirmDialog title="退出 self-clip？" description="退出后普通历史将清除；固定条目会保留。" cancelLabel="继续使用" confirmLabel="退出应用" onCancel={closeDialog} onConfirm={quitApp} />
+        <ConfirmDialog title="退出 self-clip？" description="退出后普通历史和固定条目都会保留，下次打开仍可继续使用。" cancelLabel="继续使用" confirmLabel="退出应用" onCancel={closeDialog} onConfirm={quitApp} />
       )}
       {dialog?.kind === 'help' && (
         <Modal title="使用说明与限制" onClose={closeDialog}>
           <div className="help-content">
             <p>复制文字后会自动出现在“最近复制”。拖动条目时只发送其实际值；备注不会被拖出。敏感内容在界面遮挡，但复制和拖放仍使用实际值。</p>
-            <p>最近 100 条普通历史和常用条目都会跨重启保存，并使用 Windows 用户级 DPAPI 加密。敏感遮挡只影响显示，不改变实际值。</p>
+            <p>最近 100 条普通历史和常用条目都会跨重启保存，并使用 Windows 用户级 DPAPI 加密。深浅主题也会记住。敏感遮挡只影响显示，不改变实际值。</p>
             <p>将窗口拖到屏幕左、右或上边缘，鼠标移开后自动隐藏；移到留下的窄边即可展开。拖离边缘可取消贴边隐藏，托盘菜单“显示面板”也可展开。多屏之间的接缝不自动隐藏。</p>
             <p>网页是否接受拖放由目标页面决定。普通文本框、密码框、文本区域及可编辑区域的行为可能不同；受控框架或页面脚本也可能拦截拖动。本工具不保证所有输入框兼容。</p>
           </div>
@@ -926,15 +956,22 @@ interface ClipCardProps {
   onReveal: (itemId: string) => void
   onPair: () => void
   onDetails: (item: ClipItem) => void
+  onMenuOpenChange: (open: boolean) => void
 }
 
-function ClipCard({ item, pinned, revealed, copied, dropPosition, pairingTarget, pairingCandidate, paired, onDragStart, onDragOver, onDrop, onDragEnd, onCopy, onPin, onEdit, onDelete, onReveal, onPair, onDetails }: ClipCardProps): JSX.Element {
+function ClipCard({ item, pinned, revealed, copied, dropPosition, pairingTarget, pairingCandidate, paired, onDragStart, onDragOver, onDrop, onDragEnd, onCopy, onPin, onEdit, onDelete, onReveal, onPair, onDetails, onMenuOpenChange }: ClipCardProps): JSX.Element {
   const [actionsOpen, setActionsOpen] = useState(false)
   const [menuPosition, setMenuPosition] = useState({ left: 8, top: 8, maxHeight: 210 })
   const actionMenuRef = useRef<HTMLDivElement>(null)
   const actionPopoverRef = useRef<HTMLDivElement>(null)
   const preview = item.sensitive && !revealed ? maskSensitiveValue(item.value) : item.value
   const pairLabel = paired ? '取消并排显示' : pairingTarget ? '取消左侧选择' : pairingCandidate ? '放在右侧' : '选择为并排左侧'
+
+  useEffect(() => {
+    if (!actionsOpen) return
+    onMenuOpenChange(true)
+    return () => onMenuOpenChange(false)
+  }, [actionsOpen, onMenuOpenChange])
 
   useEffect(() => {
     if (!actionsOpen) return

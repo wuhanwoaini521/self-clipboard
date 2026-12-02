@@ -43,16 +43,26 @@ pub struct WindowGeometry {
     pub height: u32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AppTheme {
+    #[default]
+    Dark,
+    Light,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     pub always_on_top: bool,
+    #[serde(default)]
+    pub theme: AppTheme,
     pub geometry: Option<WindowGeometry>,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
-        Self { always_on_top: true, geometry: None }
+        Self { always_on_top: true, theme: AppTheme::Dark, geometry: None }
     }
 }
 
@@ -75,6 +85,8 @@ struct HistoryStore {
 struct SettingsStore {
     version: u32,
     always_on_top: bool,
+    #[serde(default)]
+    theme: AppTheme,
     geometry: Option<WindowGeometry>,
 }
 
@@ -128,13 +140,13 @@ fn read_settings(path: &Path) -> Result<AppSettings, String> {
     if store.geometry.as_ref().is_some_and(|geometry| !valid_geometry(geometry)) {
         return Err("应用设置中的窗口位置或大小无效；原文件已保留。".to_owned());
     }
-    Ok(AppSettings { always_on_top: store.always_on_top, geometry: store.geometry })
+    Ok(AppSettings { always_on_top: store.always_on_top, theme: store.theme, geometry: store.geometry })
 }
 
 fn valid_geometry(geometry: &WindowGeometry) -> bool {
     geometry.x.unsigned_abs() <= 1_000_000
         && geometry.y.unsigned_abs() <= 1_000_000
-        && (320..=10_000).contains(&geometry.width)
+        && (340..=10_000).contains(&geometry.width)
         && (160..=10_000).contains(&geometry.height)
 }
 
@@ -142,6 +154,7 @@ fn write_settings(path: &Path, settings: &AppSettings) -> Result<(), String> {
     let store = SettingsStore {
         version: CURRENT_STORE_VERSION,
         always_on_top: settings.always_on_top,
+        theme: settings.theme,
         geometry: settings.geometry.clone(),
     };
     let bytes = serde_json::to_vec(&store).map_err(|_| "无法编码应用设置。".to_owned())?;
@@ -162,6 +175,14 @@ pub fn save_always_on_top(app: &AppHandle, enabled: bool) -> Result<(), String> 
     let path = data_file(app, "settings.json")?;
     let mut settings = read_settings(&path)?;
     settings.always_on_top = enabled;
+    write_settings(&path, &settings)
+}
+
+pub fn save_theme(app: &AppHandle, theme: AppTheme) -> Result<(), String> {
+    let _guard = SETTINGS_LOCK.lock().map_err(|_| "应用设置状态不可用。".to_owned())?;
+    let path = data_file(app, "settings.json")?;
+    let mut settings = read_settings(&path)?;
+    settings.theme = theme;
     write_settings(&path, &settings)
 }
 
@@ -428,6 +449,21 @@ mod tests {
         let encoded = serde_json::json!({ "version": 99, "alwaysOnTop": true, "geometry": null });
         let decoded: SettingsStore = serde_json::from_value(encoded).expect("known shape");
         assert_ne!(decoded.version, CURRENT_STORE_VERSION);
+    }
+
+    #[test]
+    fn settings_read_legacy_files_without_theme() {
+        let encoded = serde_json::json!({ "version": 1, "alwaysOnTop": false, "geometry": null });
+        let decoded: SettingsStore = serde_json::from_value(encoded).expect("legacy settings");
+        assert_eq!(decoded.theme, AppTheme::Dark);
+        assert!(!decoded.always_on_top);
+    }
+
+    #[test]
+    fn geometry_matches_window_minimum_size() {
+        assert!(valid_geometry(&WindowGeometry { x: 0, y: 0, width: 340, height: 160 }));
+        assert!(!valid_geometry(&WindowGeometry { x: 0, y: 0, width: 339, height: 160 }));
+        assert!(!valid_geometry(&WindowGeometry { x: 0, y: 0, width: 340, height: 159 }));
     }
 
     #[test]
