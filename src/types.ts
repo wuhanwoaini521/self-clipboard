@@ -21,6 +21,7 @@ export type AppTheme = 'dark' | 'light'
 export interface AppSettings {
   alwaysOnTop: boolean
   theme: AppTheme
+  directDragPaste: boolean
   geometry: WindowGeometry | null
 }
 

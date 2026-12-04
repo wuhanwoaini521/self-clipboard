@@ -1,4 +1,5 @@
 mod clipboard;
+mod compatibility_drag;
 mod edge_hide;
 mod storage;
 
@@ -46,6 +47,11 @@ fn save_always_on_top(app: AppHandle, enabled: bool) -> Result<(), String> {
 #[tauri::command]
 fn save_theme(app: AppHandle, theme: storage::AppTheme) -> Result<(), String> {
     storage::save_theme(&app, theme)
+}
+
+#[tauri::command]
+fn save_direct_drag_paste(app: AppHandle, enabled: bool) -> Result<(), String> {
+    storage::save_direct_drag_paste(&app, enabled)
 }
 
 #[tauri::command]
@@ -160,11 +166,14 @@ pub fn run() {
             load_app_settings,
             save_always_on_top,
             save_theme,
+            save_direct_drag_paste,
             save_window_geometry,
             edge_hide::enable_edge_hide,
             edge_hide::set_edge_hide_blocked,
             take_pending_clipboard,
             copy_text,
+            compatibility_drag::compatibility_drag,
+            compatibility_drag::cancel_compatibility_drag,
             exit_app
         ])
         .setup(|app| {

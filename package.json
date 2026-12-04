@@ -11,6 +11,7 @@
     "verify:ui": "node validation/smoke.mjs",
     "verify:targets": "node validation/browser-target-smoke.mjs",
     "verify:windows-drag": "node validation/windows-drag-smoke.mjs",
+    "verify:compatibility-drag": "node validation/compatibility-drag-smoke.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

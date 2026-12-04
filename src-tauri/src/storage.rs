@@ -57,12 +57,14 @@ pub struct AppSettings {
     pub always_on_top: bool,
     #[serde(default)]
     pub theme: AppTheme,
+    #[serde(default = "default_direct_drag_paste")]
+    pub direct_drag_paste: bool,
     pub geometry: Option<WindowGeometry>,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
-        Self { always_on_top: true, theme: AppTheme::Dark, geometry: None }
+        Self { always_on_top: true, theme: AppTheme::Dark, direct_drag_paste: true, geometry: None }
     }
 }
 
@@ -87,8 +89,12 @@ struct SettingsStore {
     always_on_top: bool,
     #[serde(default)]
     theme: AppTheme,
+    #[serde(default = "default_direct_drag_paste")]
+    direct_drag_paste: bool,
     geometry: Option<WindowGeometry>,
 }
+
+fn default_direct_drag_paste() -> bool { true }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -140,7 +146,7 @@ fn read_settings(path: &Path) -> Result<AppSettings, String> {
     if store.geometry.as_ref().is_some_and(|geometry| !valid_geometry(geometry)) {
         return Err("应用设置中的窗口位置或大小无效；原文件已保留。".to_owned());
     }
-    Ok(AppSettings { always_on_top: store.always_on_top, theme: store.theme, geometry: store.geometry })
+    Ok(AppSettings { always_on_top: store.always_on_top, theme: store.theme, direct_drag_paste: store.direct_drag_paste, geometry: store.geometry })
 }
 
 fn valid_geometry(geometry: &WindowGeometry) -> bool {
@@ -155,6 +161,7 @@ fn write_settings(path: &Path, settings: &AppSettings) -> Result<(), String> {
         version: CURRENT_STORE_VERSION,
         always_on_top: settings.always_on_top,
         theme: settings.theme,
+        direct_drag_paste: settings.direct_drag_paste,
         geometry: settings.geometry.clone(),
     };
     let bytes = serde_json::to_vec(&store).map_err(|_| "无法编码应用设置。".to_owned())?;
@@ -183,6 +190,14 @@ pub fn save_theme(app: &AppHandle, theme: AppTheme) -> Result<(), String> {
     let path = data_file(app, "settings.json")?;
     let mut settings = read_settings(&path)?;
     settings.theme = theme;
+    write_settings(&path, &settings)
+}
+
+pub fn save_direct_drag_paste(app: &AppHandle, enabled: bool) -> Result<(), String> {
+    let _guard = SETTINGS_LOCK.lock().map_err(|_| "应用设置状态不可用。".to_owned())?;
+    let path = data_file(app, "settings.json")?;
+    let mut settings = read_settings(&path)?;
+    settings.direct_drag_paste = enabled;
     write_settings(&path, &settings)
 }
 
@@ -456,6 +471,7 @@ mod tests {
         let encoded = serde_json::json!({ "version": 1, "alwaysOnTop": false, "geometry": null });
         let decoded: SettingsStore = serde_json::from_value(encoded).expect("legacy settings");
         assert_eq!(decoded.theme, AppTheme::Dark);
+        assert!(decoded.direct_drag_paste);
         assert!(!decoded.always_on_top);
     }
 
@@ -464,6 +480,20 @@ mod tests {
         assert!(valid_geometry(&WindowGeometry { x: 0, y: 0, width: 340, height: 160 }));
         assert!(!valid_geometry(&WindowGeometry { x: 0, y: 0, width: 339, height: 160 }));
         assert!(!valid_geometry(&WindowGeometry { x: 0, y: 0, width: 340, height: 159 }));
+    }
+
+    #[test]
+    fn direct_drag_paste_defaults_on_for_old_settings_and_preserves_disabled_choice() {
+        let old = serde_json::json!({ "version": 1, "alwaysOnTop": false, "geometry": null });
+        let decoded: SettingsStore = serde_json::from_value(old.clone()).expect("old settings");
+        assert!(decoded.direct_drag_paste);
+        assert!(AppSettings::default().direct_drag_paste);
+        let mut disabled = old;
+        disabled["directDragPaste"] = serde_json::json!(false);
+        let decoded: SettingsStore = serde_json::from_value(disabled).expect("disabled settings");
+        let encoded = serde_json::to_value(decoded).expect("round trip");
+        assert_eq!(encoded["directDragPaste"], false);
+        assert_eq!(encoded["alwaysOnTop"], false);
     }
 
     #[test]

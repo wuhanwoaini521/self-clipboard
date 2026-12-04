@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { DragEvent, FormEvent, JSX, KeyboardEvent, MouseEvent, PointerEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { listen } from '@tauri-apps/api/event'
@@ -32,6 +32,7 @@ import {
   X,
 } from 'lucide-react'
 import type { ClipItem, SettingsLoad } from './types'
+import { COLLAPSED_FALLBACK_GAP, collapsedChromeHeight, collapsedListHeight, collapsedSizeRequestIsCurrent, collapsedWindowHeight } from './lib/collapsed-layout'
 import {
   collectClipboardText,
   clearItemPair,
@@ -60,6 +61,8 @@ interface PairSelection {
 }
 
 type DropPosition = 'before' | 'left' | 'right' | 'after' | 'swap'
+type CardDragPoint = Pick<DragEvent<HTMLElement>, 'currentTarget' | 'clientX' | 'clientY' | 'preventDefault'>
+type PointerDragResult = { kind: 'cancelled' | 'pasted' } | { kind: 'inside'; x: number; y: number }
 
 interface CardDropTarget {
   itemId: string
@@ -75,6 +78,10 @@ interface Draft {
 
 const EMPTY_DRAFT: Draft = { value: '', note: '', sensitive: false }
 const MAX_PINNED_ITEMS = 200
+
+function blocksCardDrag(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest('button:not(.card-preview),[data-no-drag]'))
+}
 
 function keepWindowOnScreen(): Promise<void> {
   return (async () => {
@@ -108,7 +115,7 @@ function keepWindowOnScreen(): Promise<void> {
   })()
 }
 
-function getDropPosition(event: DragEvent<HTMLElement>): DropPosition {
+function getDropPosition(event: CardDragPoint): DropPosition {
   const bounds = event.currentTarget.getBoundingClientRect()
   const vertical = (event.clientY - bounds.top) / Math.max(bounds.height, 1)
   if (vertical < 0.28) return 'before'
@@ -116,7 +123,7 @@ function getDropPosition(event: DragEvent<HTMLElement>): DropPosition {
   return getHorizontalDropPosition(event)
 }
 
-function getHorizontalDropPosition(event: DragEvent<HTMLElement>): 'left' | 'right' {
+function getHorizontalDropPosition(event: CardDragPoint): 'left' | 'right' {
   const bounds = event.currentTarget.getBoundingClientRect()
   return event.clientX < bounds.left + bounds.width / 2 ? 'left' : 'right'
 }
@@ -172,6 +179,8 @@ function App(): JSX.Element {
   const [paused, setPaused] = useState(false)
   const pausedRef = useRef(false)
   const [alwaysOnTop, setAlwaysOnTop] = useState(true)
+  const [directDragPaste, setDirectDragPaste] = useState(true)
+  const [savingDragPreference, setSavingDragPreference] = useState(false)
   const [theme, setTheme] = useState<'dark' | 'light'>('dark')
   const [collapsed, setCollapsed] = useState(false)
   const [search, setSearch] = useState('')
@@ -189,12 +198,21 @@ function App(): JSX.Element {
   const [cardMenuOpen, setCardMenuOpen] = useState(false)
   const draggingIdRef = useRef<string | null>(null)
   const draggingSectionRef = useRef<PairSection | null>(null)
+  const pointerInternalRef = useRef(false)
   const pinnedRef = useRef<ClipItem[]>([])
   const historyRef = useRef<ClipItem[]>([])
   const historySaveQueueRef = useRef<Promise<void>>(Promise.resolve())
   const quitAppRef = useRef<() => Promise<void>>(async () => {})
   const searchRef = useRef<HTMLInputElement>(null)
   const expandedHeightRef = useRef(760)
+  const pinnedListRef = useRef<HTMLDivElement>(null)
+  const shellRef = useRef<HTMLDivElement>(null)
+  const collapsedUserSizedRef = useRef(false)
+  const collapsedSizeGenerationRef = useRef(0)
+  const collapsedRef = useRef(false)
+  collapsedRef.current = collapsed
+  const appliedCollapsedWindowHeightRef = useRef<number | null>(null)
+  const [collapsedUserSized, setCollapsedUserSized] = useState(false)
   const toastTimerRef = useRef<number | undefined>(undefined)
   const detailRevealTimerRef = useRef<number | undefined>(undefined)
   const revealTimersRef = useRef<Record<string, number>>({})
@@ -224,6 +242,13 @@ function App(): JSX.Element {
   }
 
   function startWindowResize(event: PointerEvent<HTMLButtonElement>): void {
+    if (collapsed && event.button === 0) {
+      collapsedSizeGenerationRef.current += 1
+      collapsedUserSizedRef.current = true
+      appliedCollapsedWindowHeightRef.current = null
+      setCollapsedUserSized(true)
+      if (pinnedListRef.current) pinnedListRef.current.style.maxHeight = ''
+    }
     if (!desktop || event.button !== 0) return
     event.preventDefault()
     void getCurrentWindow().startResizeDragging('SouthEast').catch(() => showToast('窗口大小调整失败。'))
@@ -308,7 +333,7 @@ function App(): JSX.Element {
 
       const settings = settingsResult.status === 'fulfilled'
         ? settingsResult.value
-        : { settings: { alwaysOnTop: true, theme: 'dark', geometry: null }, warning: typeof settingsResult.reason === 'string' ? settingsResult.reason : '应用设置读取失败。' }
+        : { settings: { alwaysOnTop: true, theme: 'dark', directDragPaste: true, geometry: null }, warning: typeof settingsResult.reason === 'string' ? settingsResult.reason : '应用设置读取失败。' }
       if (settings.warning) warnings.push(settings.warning)
       if (warnings.length > 0) {
         setStorageWarning(warnings.join(' '))
@@ -316,6 +341,7 @@ function App(): JSX.Element {
       }
       setAlwaysOnTop(settings.settings.alwaysOnTop)
       setTheme(settings.settings.theme === 'light' ? 'light' : 'dark')
+      setDirectDragPaste(settings.settings.directDragPaste)
 
       const appWindow = getCurrentWindow()
       if (settings.settings.geometry) {
@@ -391,13 +417,14 @@ function App(): JSX.Element {
         searchRef.current?.focus()
       }
       if (event.key === 'Escape') {
+        if (desktop && draggingIdRef.current) void invoke('cancel_compatibility_drag')
         setDialog(null)
         setMenuOpen(false)
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
+  }, [desktop])
 
   const visiblePinned = pinned.filter((item) => matchesSearch(item, search))
   const visibleHistory = history.filter((item) => matchesSearch(item, search))
@@ -542,7 +569,7 @@ function App(): JSX.Element {
   }
 
   function startDrag(event: DragEvent<HTMLElement>, item: ClipItem, section: PairSection): void {
-    if (event.target instanceof Element && event.target.closest('button,[data-no-drag]')) {
+    if (blocksCardDrag(event.target)) {
       event.preventDefault()
       return
     }
@@ -552,7 +579,7 @@ function App(): JSX.Element {
     setIsDragging(true)
   }
 
-  function dragOverCard(event: DragEvent<HTMLElement>, item: ClipItem, section: PairSection): void {
+  function dragOverCard(event: CardDragPoint, item: ClipItem, section: PairSection): void {
     const sourceId = draggingIdRef.current
     if (!sourceId) return
     event.preventDefault()
@@ -560,7 +587,7 @@ function App(): JSX.Element {
       setDropTarget(null)
       return
     }
-    const collection = section === 'pinned' ? pinned : history
+    const collection = section === 'pinned' ? pinnedRef.current : historyRef.current
     const dragged = collection.find((entry) => entry.id === sourceId)
     const samePair = Boolean(dragged?.pairId && dragged.pairId === item.pairId)
     const position = samePair ? 'swap' : getDropPosition(event)
@@ -569,7 +596,7 @@ function App(): JSX.Element {
       : { itemId: item.id, section, position })
   }
 
-  function dropOnCard(event: DragEvent<HTMLElement>, item: ClipItem, section: PairSection): void {
+  function dropOnCard(event: CardDragPoint, item: ClipItem, section: PairSection): void {
     const sourceId = draggingIdRef.current
     if (!sourceId) return
     event.preventDefault()
@@ -583,7 +610,7 @@ function App(): JSX.Element {
       return
     }
 
-    const collection = section === 'pinned' ? pinned : history
+    const collection = section === 'pinned' ? pinnedRef.current : historyRef.current
     const dragged = collection.find((entry) => entry.id === sourceId)
     const samePair = Boolean(dragged?.pairId && dragged.pairId === item.pairId)
     const position = samePair ? 'swap' : getDropPosition(event)
@@ -626,10 +653,51 @@ function App(): JSX.Element {
   }
 
   function finishDrag(): void {
+    pointerInternalRef.current = false
     draggingIdRef.current = null
     draggingSectionRef.current = null
     setDropTarget(null)
     setIsDragging(false)
+  }
+
+  function cardAtPoint(x: number, y: number): { item: ClipItem; section: PairSection; event: CardDragPoint } | null {
+    const card = document.elementFromPoint(x, y)?.closest<HTMLElement>('.clip-card')
+    const section = card?.dataset['section']
+    if (!card || section !== 'history' && section !== 'pinned') return null
+    const item = (section === 'history' ? historyRef.current : pinnedRef.current).find((entry) => entry.id === card.dataset['clipId'])
+    return item ? { item, section, event: { currentTarget: card, clientX: x, clientY: y, preventDefault() {} } } : null
+  }
+
+  function pointerDragMove(event: PointerEvent<HTMLElement>): void {
+    if (!pointerInternalRef.current || !draggingIdRef.current) return
+    const target = cardAtPoint(event.clientX, event.clientY)
+    if (target) dragOverCard(target.event, target.item, target.section)
+    else setDropTarget(null)
+  }
+
+  async function compatibilityDrag(item: ClipItem, section: PairSection, allowInternal: boolean): Promise<void> {
+    if (!desktop) {
+      showToast('Alt 拖动粘贴仅在 Windows 桌面版可用。')
+      return
+    }
+    if (draggingIdRef.current) return
+    draggingIdRef.current = item.id
+    draggingSectionRef.current = section
+    pointerInternalRef.current = allowInternal
+    setIsDragging(true)
+    if (!allowInternal) showToast('拖到目标输入位置，松手后松开 Alt；按 Esc 取消。')
+    try {
+      const result = await invoke<PointerDragResult>('compatibility_drag', { value: item.value, sensitive: item.sensitive, allowInternal })
+      if (result.kind === 'pasted') showToast('已发送粘贴；系统剪贴板已更新。')
+      if (result.kind === 'inside') {
+        const target = cardAtPoint(result.x, result.y)
+        if (target) dropOnCard(target.event, target.item, target.section)
+      }
+    } catch (error) {
+      showToast(String(error))
+    } finally {
+      finishDrag()
+    }
   }
 
   function closeDialog(): void {
@@ -679,17 +747,30 @@ function App(): JSX.Element {
     }
   }
 
+  async function toggleDirectDragPaste(): Promise<void> {
+    if (savingDragPreference) return
+    const next = !directDragPaste
+    setSavingDragPreference(true)
+    try {
+      if (desktop) await invoke('save_direct_drag_paste', { enabled: next })
+      setDirectDragPaste(next)
+      showToast(next ? '直接拖动粘贴已开启；拖出面板松手即可粘贴。' : '已恢复普通拖放；Alt 拖动仍可兼容粘贴。')
+    } catch {
+      showToast('拖动方式未能保存，请重试。')
+    } finally {
+      setSavingDragPreference(false)
+    }
+  }
+
   async function toggleCollapsed(): Promise<void> {
     const next = !collapsed
+    if (next) expandedHeightRef.current = window.innerHeight
+    else collapsedSizeGenerationRef.current += 1
+    if (next && pairingTarget?.section === 'history') setPairingTarget(null)
     setCollapsed(next)
-    if (!desktop) return
+    if (!desktop || next) return
     try {
-      const appWindow = getCurrentWindow()
-      const scale = await appWindow.scaleFactor()
-      const size = await appWindow.innerSize()
-      const logical = size.toLogical(scale)
-      if (!next) expandedHeightRef.current = Math.max(560, logical.height)
-      await appWindow.setSize(new LogicalSize(logical.width, next ? 176 : Math.max(640, expandedHeightRef.current)))
+      await getCurrentWindow().setSize(new LogicalSize(Math.round(window.innerWidth), expandedHeightRef.current))
     } catch {
       showToast('窗口大小调整失败，请从右下角拖动边框调整。')
     }
@@ -712,6 +793,65 @@ function App(): JSX.Element {
 
   const filteredPinned = visiblePinned
   const filteredHistory = visibleHistory
+
+  useLayoutEffect(() => {
+    const list = pinnedListRef.current
+    const shell = shellRef.current
+    const clearWindowTarget = (): void => {
+      appliedCollapsedWindowHeightRef.current = null
+      shell?.removeAttribute('data-collapsed-window-height')
+    }
+    if (!collapsed) {
+      collapsedUserSizedRef.current = false
+      if (collapsedUserSized) setCollapsedUserSized(false)
+      if (list) list.style.maxHeight = ''
+      clearWindowTarget()
+      return
+    }
+    if (collapsedUserSizedRef.current) {
+      if (list) list.style.maxHeight = ''
+      clearWindowTarget()
+      return
+    }
+    if (!list || !shell) return
+    const heights = [...list.querySelectorAll<HTMLElement>(':scope > *')].map((element) => element.getBoundingClientRect().height)
+    const style = getComputedStyle(list)
+    const parsedGap = Number.parseFloat(style.rowGap || style.gap)
+    const gap = Number.isFinite(parsedGap) && parsedGap >= 0 ? parsedGap : COLLAPSED_FALLBACK_GAP
+    const listHeight = collapsedListHeight(heights, gap)
+    const paddingTop = Number.parseFloat(style.paddingTop)
+    const paddingBottom = Number.parseFloat(style.paddingBottom)
+    const verticalPadding = (Number.isFinite(paddingTop) && paddingTop > 0 ? paddingTop : 0)
+      + (Number.isFinite(paddingBottom) && paddingBottom > 0 ? paddingBottom : 0)
+    list.style.maxHeight = `${listHeight + verticalPadding}px`
+    const section = shell.querySelector('.pinned-section')
+    const footer = shell.querySelector('.status-footer')
+    const above = list.getBoundingClientRect().top - shell.getBoundingClientRect().top
+    const sectionPaddingBottom = section instanceof HTMLElement ? Number.parseFloat(getComputedStyle(section).paddingBottom) : 0
+    const footerHeight = footer instanceof HTMLElement ? footer.getBoundingClientRect().height : 0
+    const shellBorderBottom = Number.parseFloat(getComputedStyle(shell).borderBottomWidth)
+    const windowHeight = collapsedWindowHeight(collapsedChromeHeight({
+      above,
+      sectionPaddingBottom,
+      footerHeight,
+      shellBorderBottom,
+    }), list.clientHeight)
+    shell.setAttribute('data-collapsed-window-height', String(windowHeight))
+    if (!desktop || appliedCollapsedWindowHeightRef.current === windowHeight) return
+    collapsedSizeGenerationRef.current += 1
+    const generation = collapsedSizeGenerationRef.current
+    appliedCollapsedWindowHeightRef.current = windowHeight
+    void getCurrentWindow().setSize(new LogicalSize(Math.round(window.innerWidth), windowHeight)).then(() => {
+      if (collapsedSizeRequestIsCurrent(generation, collapsedSizeGenerationRef.current, collapsedRef.current, collapsedUserSizedRef.current)) return
+      if (!collapsedRef.current && !collapsedUserSizedRef.current) {
+        return getCurrentWindow().setSize(new LogicalSize(Math.round(window.innerWidth), expandedHeightRef.current))
+      }
+      return undefined
+    }).catch(() => {
+      if (appliedCollapsedWindowHeightRef.current === windowHeight) appliedCollapsedWindowHeightRef.current = null
+      showToast('窗口大小调整失败，请从右下角拖动边框调整。')
+    })
+  }, [collapsed, collapsedUserSized, filteredPinned, search, paused, storageWarning, desktop])
   const hasResults = filteredPinned.length + filteredHistory.length > 0
 
   function renderClipCard(item: ClipItem, pinnedSection: boolean): JSX.Element {
@@ -726,10 +866,14 @@ function App(): JSX.Element {
       pairingTarget={pairingTarget?.itemId === item.id}
       pairingCandidate={Boolean(pairingTarget && pairingTarget.itemId !== item.id && pairingTarget.section === (pinnedSection ? 'pinned' : 'history'))}
       paired={Boolean(item.pairId)}
+      section={section}
+      directDragPaste={desktop && directDragPaste}
       onDragStart={(event, entry) => startDrag(event, entry, section)}
       onDragOver={(event) => dragOverCard(event, item, section)}
       onDrop={(event) => dropOnCard(event, item, section)}
       onDragEnd={finishDrag}
+      onCompatibilityDrag={(entry, allowInternal) => compatibilityDrag(entry, section, allowInternal)}
+      onPointerDragMove={pointerDragMove}
       onCopy={copyItem}
       onPin={togglePinned}
       onEdit={openEditor}
@@ -766,7 +910,7 @@ function App(): JSX.Element {
   }
 
   return (
-    <div className={`app-shell${collapsed ? ' is-collapsed' : ''}`}>
+    <div className={`app-shell${collapsed ? ' is-collapsed' : ''}${collapsed && collapsedUserSized ? ' is-collapsed-fill' : ''}`} ref={shellRef}>
       <header className="topbar">
         <div className="brand-area">
           <div className="window-drag-handle" title="拖动此处移动窗口" aria-hidden="true">
@@ -783,7 +927,7 @@ function App(): JSX.Element {
           <button className={`icon-button ${paused ? 'is-warning' : ''}`} onClick={() => setPaused((value) => !value)} aria-label={paused ? '恢复剪贴板监听' : '暂停剪贴板监听'} title={paused ? '恢复监听' : '暂停监听'}>
             {paused ? <Play size={14} /> : <Pause size={14} />}
           </button>
-          <button className="icon-button" onClick={() => void toggleCollapsed()} aria-label={collapsed ? '展开面板' : '收起面板'} title={collapsed ? '展开' : '收起'}>
+          <button className="icon-button" onClick={() => void toggleCollapsed()} aria-expanded={!collapsed} aria-label={collapsed ? '展开面板' : '收起面板'} title={collapsed ? '展开' : '收起'}>
             {collapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
           </button>
           <div className="menu-wrap">
@@ -792,6 +936,9 @@ function App(): JSX.Element {
             </button>
             {menuOpen && (
               <div className="menu-popover" role="menu">
+                <button role="menuitemcheckbox" aria-checked={directDragPaste} disabled={savingDragPreference} onClick={() => void toggleDirectDragPaste()} title="开启后拖出面板松手即粘贴，会更新系统剪贴板；面板内仍可排序和并排">
+                  <Copy size={15} />直接拖动粘贴<span className="menu-check">{directDragPaste && <Check size={14} />}</span>
+                </button>
                 <button role="menuitem" onClick={() => { void toggleTheme() }}>
                   {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
                   切换到{theme === 'dark' ? '浅色' : '深色'}主题
@@ -824,16 +971,16 @@ function App(): JSX.Element {
         </div>
       )}
 
-      {!collapsed ? (
-        <>
-          <section className="section-block pinned-section" aria-labelledby="pinned-heading">
-            <SectionHeading id="pinned-heading" title="常用条目" count={filteredPinned.length} icon={<Pin size={14} />} action={<button className="text-button" onClick={() => openEditor()}><Plus size={15} />新增</button>} />
-            <div className="item-list pinned-list">
-              {renderClipItems(filteredPinned, true)}
-              {filteredPinned.length === 0 && <div className="section-empty">{search ? '没有匹配的固定条目' : '固定的常用内容会显示在这里'}</div>}
-            </div>
-          </section>
+      <section className="section-block pinned-section" aria-labelledby="pinned-heading">
+        <SectionHeading id="pinned-heading" title="常用条目" count={filteredPinned.length} icon={<Pin size={14} />} action={<button className="text-button" onClick={() => openEditor()}><Plus size={15} />新增</button>} />
+        <div className="item-list pinned-list" ref={pinnedListRef}>
+          {renderClipItems(filteredPinned, true)}
+          {filteredPinned.length === 0 && <div className="section-empty">{search ? '没有匹配的固定条目' : '固定的常用内容会显示在这里'}</div>}
+        </div>
+      </section>
 
+      {!collapsed && (
+        <>
           <section className="section-block history-section" aria-labelledby="history-heading">
             <SectionHeading id="history-heading" title="最近复制" count={filteredHistory.length} icon={<Clock3 size={14} />} action={history.length > 0 ? <button className="text-button muted-action" onClick={() => setDialog({ kind: 'clear' })}><Trash2 size={14} />清空</button> : null} />
             <div className="item-list history-list">
@@ -847,23 +994,16 @@ function App(): JSX.Element {
             </div>
           </section>
           {!hasResults && search && <p className="no-results">没有找到匹配的条目。</p>}
-          <footer className="status-footer">
-            <span className={paused ? 'status-indicator is-paused' : 'status-indicator'} />
-            <span>{paused ? '监听暂停' : desktop ? '监听中' : '开发预览'}</span>
-            <span className="footer-divider" />
-            <span>历史加密保留 100 条</span>
-            <span className="footer-spacer" />
-            <button className="footer-add" onClick={() => openEditor()} aria-label="新增条目"><Plus size={15} /></button>
-          </footer>
         </>
-      ) : (
-        <button className="collapsed-summary" onClick={() => void toggleCollapsed()}>
-          <span className={paused ? 'status-indicator is-paused' : 'status-indicator'} />
-          <span>{paused ? '监听已暂停' : '面板已收起'}</span>
-          <span>{pinned.length} 条常用 · {history.length} 条历史</span>
-          <ChevronDown size={16} />
-        </button>
       )}
+      <footer className="status-footer">
+        <span className={paused ? 'status-indicator is-paused' : 'status-indicator'} />
+        <span>{paused ? '监听暂停' : desktop ? '监听中' : '开发预览'}</span>
+        <span className="footer-divider" />
+        <span>{collapsed ? `${history.length} 条历史已收起` : '历史加密保留 100 条'}</span>
+        <span className="footer-spacer" />
+        <button className="footer-add" onClick={() => openEditor()} aria-label="新增条目"><Plus size={15} /></button>
+      </footer>
 
       {toast && <div className="toast" role="status"><Check size={15} /><span>{toast}</span></div>}
 
@@ -912,7 +1052,9 @@ function App(): JSX.Element {
             <p>复制文字后会自动出现在“最近复制”。拖动条目时只发送其实际值；备注不会被拖出。敏感内容在界面遮挡，但复制和拖放仍使用实际值。</p>
             <p>最近 100 条普通历史和常用条目都会跨重启保存，并使用 Windows 用户级 DPAPI 加密。深浅主题也会记住。敏感遮挡只影响显示，不改变实际值。</p>
             <p>将窗口拖到屏幕左、右或上边缘，鼠标移开后自动隐藏；移到留下的窄边即可展开。拖离边缘可取消贴边隐藏，托盘菜单“显示面板”也可展开。多屏之间的接缝不自动隐藏。</p>
-            <p>网页是否接受拖放由目标页面决定。普通文本框、密码框、文本区域及可编辑区域的行为可能不同；受控框架或页面脚本也可能拦截拖动。本工具不保证所有输入框兼容。</p>
+            <p>从备注或内容预览处均可拖动；单击内容预览可查看详情。普通拖动需要目标支持纯文本拖放，Zed 等应用可能只接受文件拖放。</p>
+            <p>“更多选项”中的“直接拖动粘贴”默认开启：拖到面板外的可编辑位置，松手即粘贴，不需要 Alt；面板内仍可排序、并排和交换左右。关闭后恢复普通拖放，仍可按 Alt 拖动兼容粘贴。</p>
+            <p>粘贴会点击松手位置并发送 Ctrl+V，更新系统剪贴板；使用条目实际值，点击可能改变原有选区。按 Esc 可取消；拖回面板不会对外粘贴。只读控件、拦截粘贴或以更高权限运行的应用仍可能无法输入。</p>
           </div>
           <div className="dialog-actions"><button className="button-primary" onClick={closeDialog}>知道了</button></div>
         </Modal>
@@ -945,10 +1087,14 @@ interface ClipCardProps {
   pairingTarget: boolean
   pairingCandidate: boolean
   paired: boolean
+  section: PairSection
+  directDragPaste: boolean
   onDragStart: (event: DragEvent<HTMLElement>, item: ClipItem) => void
   onDragOver: (event: DragEvent<HTMLElement>) => void
   onDrop: (event: DragEvent<HTMLElement>) => void
   onDragEnd: () => void
+  onCompatibilityDrag: (item: ClipItem, allowInternal: boolean) => Promise<void>
+  onPointerDragMove: (event: PointerEvent<HTMLElement>) => void
   onCopy: (item: ClipItem) => Promise<void>
   onPin: (item: ClipItem) => void
   onEdit: (item: ClipItem) => void
@@ -959,12 +1105,16 @@ interface ClipCardProps {
   onMenuOpenChange: (open: boolean) => void
 }
 
-function ClipCard({ item, pinned, revealed, copied, dropPosition, pairingTarget, pairingCandidate, paired, onDragStart, onDragOver, onDrop, onDragEnd, onCopy, onPin, onEdit, onDelete, onReveal, onPair, onDetails, onMenuOpenChange }: ClipCardProps): JSX.Element {
+function ClipCard({ item, pinned, revealed, copied, dropPosition, pairingTarget, pairingCandidate, paired, section, directDragPaste, onDragStart, onDragOver, onDrop, onDragEnd, onCompatibilityDrag, onPointerDragMove, onCopy, onPin, onEdit, onDelete, onReveal, onPair, onDetails, onMenuOpenChange }: ClipCardProps): JSX.Element {
   const [actionsOpen, setActionsOpen] = useState(false)
   const [menuPosition, setMenuPosition] = useState({ left: 8, top: 8, maxHeight: 210 })
   const actionMenuRef = useRef<HTMLDivElement>(null)
   const actionPopoverRef = useRef<HTMLDivElement>(null)
+  const compatibilityGestureRef = useRef(false)
+  const dragBlockedRef = useRef(false)
+  const pointerStartRef = useRef({ x: 0, y: 0, moved: false, alt: false })
   const preview = item.sensitive && !revealed ? maskSensitiveValue(item.value) : item.value
+  const hasNote = item.note.trim().length > 0
   const pairLabel = paired ? '取消并排显示' : pairingTarget ? '取消左侧选择' : pairingCandidate ? '放在右侧' : '选择为并排左侧'
 
   useEffect(() => {
@@ -997,6 +1147,33 @@ function ClipCard({ item, pinned, revealed, copied, dropPosition, pairingTarget,
     if (event.key === ' ') event.stopPropagation()
   }
 
+  function beginPointerGesture(event: PointerEvent<HTMLElement>): void {
+    compatibilityGestureRef.current = false
+    dragBlockedRef.current = blocksCardDrag(event.target)
+    pointerStartRef.current = { x: event.clientX, y: event.clientY, moved: false, alt: event.altKey }
+    if (event.button !== 0 || !(directDragPaste || event.altKey) || dragBlockedRef.current) return
+    event.preventDefault()
+    compatibilityGestureRef.current = true
+    const captureTarget = (event.target instanceof Element ? event.target.closest<HTMLElement>('.card-preview') : null) ?? event.currentTarget
+    captureTarget.setPointerCapture(event.pointerId)
+    void onCompatibilityDrag(item, !event.altKey)
+  }
+
+  function movePointerGesture(event: PointerEvent<HTMLElement>): void {
+    if (!compatibilityGestureRef.current || !(event.buttons & 1)) return
+    const start = pointerStartRef.current
+    start.moved ||= Math.max(Math.abs(event.clientX - start.x), Math.abs(event.clientY - start.y)) * window.devicePixelRatio >= 6
+    if (start.moved) onPointerDragMove(event)
+  }
+
+  function beginDrag(event: DragEvent<HTMLElement>): void {
+    if (dragBlockedRef.current || compatibilityGestureRef.current || event.altKey) {
+      event.preventDefault()
+      return
+    }
+    onDragStart(event, item)
+  }
+
   function toggleActionMenu(event: MouseEvent<HTMLButtonElement>): void {
     if (actionsOpen) {
       setActionsOpen(false)
@@ -1021,20 +1198,14 @@ function ClipCard({ item, pinned, revealed, copied, dropPosition, pairingTarget,
 
   return (
     <>
-    <article className={`clip-card${actionsOpen ? ' is-menu-open' : ''}${pairingTarget ? ' is-pairing-target' : ''}${dropPosition ? ` is-drop-${dropPosition}` : ''}`} draggable onDragStart={(event) => onDragStart(event, item)} onDragOver={onDragOver} onDrop={onDrop} onDragEnd={onDragEnd} title="拖到卡片上方或下方调整顺序；拖到中部左侧或右侧并排；已并排的条目拖到伙伴卡片可交换左右；拖出面板可复制文本" aria-label="可拖动条目：拖到上方或下方调整顺序，拖到中部左侧或右侧并排，拖到并排伙伴卡片交换左右位置">
-      <div className="card-heading">
-        <div className="card-note-line">
-          <GripVertical className="card-grip" size={13} aria-hidden="true" />
-          <strong className={item.note ? 'card-note' : 'card-note is-empty'}>{item.note || '未添加备注'}</strong>
-          {item.sensitive && <span className="sensitive-tag" title="敏感内容"><LockKeyhole size={12} /></span>}
-          <div className="card-menu" ref={actionMenuRef}>
-            <button className={`card-menu-toggle${actionsOpen ? ' is-open' : ''}`} type="button" onClick={toggleActionMenu} aria-label="条目操作" title="条目操作" aria-haspopup="menu" aria-expanded={actionsOpen} data-no-drag>
-              <MoreVertical size={15} />
-            </button>
-          </div>
-        </div>
-        <button className="card-preview" onClick={() => onDetails(item)} onKeyDown={stopCardKey} aria-label="查看完整内容" data-no-drag>
-          {preview}
+    <article className={`clip-card${actionsOpen ? ' is-menu-open' : ''}${pairingTarget ? ' is-pairing-target' : ''}${dropPosition ? ` is-drop-${dropPosition}` : ''}`} data-clip-id={item.id} data-section={section} draggable onPointerDown={beginPointerGesture} onPointerMove={movePointerGesture} onPointerCancel={() => { if (compatibilityGestureRef.current) void invoke('cancel_compatibility_drag') }} onDragStart={beginDrag} onDragOver={onDragOver} onDrop={onDrop} onDragEnd={onDragEnd} title="拖到卡片上方或下方调整顺序；拖到中部左侧或右侧并排；拖到伙伴卡片交换左右；直接拖动粘贴开启时，拖出面板松手即粘贴" aria-label="可拖动条目：拖到上方或下方调整顺序，拖到中部左侧或右侧并排，拖到并排伙伴卡片交换左右位置">
+      <button className="card-preview" draggable onClick={(event) => { if (!compatibilityGestureRef.current || !pointerStartRef.current.moved && !pointerStartRef.current.alt || event.detail === 0) onDetails(item) }} onKeyDown={stopCardKey} aria-label={hasNote ? `查看完整内容：${item.note}` : '查看完整内容'} title="单击查看详情；拖出面板按当前设置复制或粘贴">
+        <span className={hasNote ? 'card-note' : 'card-value'}>{hasNote ? item.note : preview}</span>
+      </button>
+      {item.sensitive && <span className="sensitive-tag" title="敏感内容"><LockKeyhole size={12} /></span>}
+      <div className="card-menu" ref={actionMenuRef}>
+        <button className={`card-menu-toggle${actionsOpen ? ' is-open' : ''}`} type="button" onClick={toggleActionMenu} aria-label="条目操作" title="条目操作" aria-haspopup="menu" aria-expanded={actionsOpen} data-no-drag>
+          <MoreVertical size={15} />
         </button>
       </div>
     </article>
