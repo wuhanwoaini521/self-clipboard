@@ -15,6 +15,7 @@ const MAX_PINNED_ITEMS: usize = 200;
 const MAX_HISTORY_ITEMS: usize = 100;
 const MAX_VALUE_CHARS: usize = 100_000;
 const MAX_NOTE_CHARS: usize = 500;
+const MAX_HTML_BYTES: usize = 500_000;
 static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
 static PINNED_LOCK: Mutex<()> = Mutex::new(());
 static HISTORY_LOCK: Mutex<()> = Mutex::new(());
@@ -32,6 +33,9 @@ pub struct ClipItem {
     pub pair_side: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    /// Windows HTML Format payload. Keeps hyperlinks when the item is copied back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub html: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -329,6 +333,11 @@ fn validate_collection(items: &[ClipItem], limit: usize, label: &str) -> Result<
         if item.note.encode_utf16().count() > MAX_NOTE_CHARS {
             return Err(format!("{label}备注不能超过 500 个字符。"));
         }
+        if let Some(html) = &item.html {
+            if html.is_empty() || html.len() > MAX_HTML_BYTES || html.contains('\0') || !html.contains("StartHTML:") {
+                return Err(format!("{label}的超链接数据无效或过长。"));
+            }
+        }
         match (&item.pair_id, &item.pair_side) {
             (None, None) => {}
             (Some(pair_id), Some(side)) if !pair_id.is_empty() && pair_id.len() <= 64 => {
@@ -417,6 +426,7 @@ mod tests {
             pair_side: None,
             created_at: "2026-01-01T00:00:00.000Z".to_owned(),
             updated_at: "2026-01-01T00:00:00.000Z".to_owned(),
+            html: None,
         }
     }
 
@@ -457,6 +467,7 @@ mod tests {
         let decoded: ClipItem = serde_json::from_value(old_item).expect("older pinned item remains readable");
         assert_eq!(decoded.pair_id, None);
         assert_eq!(decoded.pair_side, None);
+        assert_eq!(decoded.html, None);
     }
 
     #[test]

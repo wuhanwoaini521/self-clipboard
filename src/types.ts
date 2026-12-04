@@ -7,6 +7,13 @@ export interface ClipItem {
   pairSide: 'left' | 'right' | null
   createdAt: string
   updatedAt: string
+  /** Windows HTML Format。从面板再次复制时用来带回超链接。 */
+  html?: string | null
+}
+
+export interface ClipboardCapture {
+  text: string
+  html?: string | null
 }
 
 export interface WindowGeometry {

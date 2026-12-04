@@ -31,7 +31,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import type { ClipItem, SettingsLoad } from './types'
+import type { ClipboardCapture, ClipItem, SettingsLoad } from './types'
 import { COLLAPSED_FALLBACK_GAP, collapsedChromeHeight, collapsedListHeight, collapsedSizeRequestIsCurrent, collapsedWindowHeight } from './lib/collapsed-layout'
 import {
   collectClipboardText,
@@ -254,13 +254,14 @@ function App(): JSX.Element {
     void getCurrentWindow().startResizeDragging('SouthEast').catch(() => showToast('窗口大小调整失败。'))
   }
 
-  function receiveClipboardText(value: string): void {
+  function receiveClipboardText(capture: ClipboardCapture): void {
+    const value = capture.text
     if (pausedRef.current || value.length === 0) return
     if (value.length > MAX_ITEM_CHARS) {
       showToast('这段文字超过单条 10 万字符限制，未加入历史。')
       return
     }
-    setHistory((current) => collectClipboardText(current, value))
+    setHistory((current) => collectClipboardText(current, value, new Date().toISOString(), capture.html))
   }
 
   async function savePinned(items: ClipItem[]): Promise<void> {
@@ -326,7 +327,7 @@ function App(): JSX.Element {
       else warnings.push(typeof historyResult.reason === 'string' ? historyResult.reason : '剪贴板历史读取失败，原文件已保留。')
       setHistoryLoaded(true)
 
-      await attach(listen<string>('clipboard-text', ({ payload }) => receiveClipboardText(payload)))
+      await attach(listen<ClipboardCapture>('clipboard-text', ({ payload }) => receiveClipboardText(payload)))
       await attach(listen<string>('clipboard-error', ({ payload }) => showToast(payload)))
       await attach(listen<string>('runtime-error', ({ payload }) => showToast(payload)))
       await attach(listen('close-to-tray', () => setDialog({ kind: 'hide' })))
@@ -354,7 +355,7 @@ function App(): JSX.Element {
 
       await attach(appWindow.onMoved(scheduleSaveGeometry))
       await attach(appWindow.onResized(scheduleSaveGeometry))
-      const pending = await invoke<string | null>('take_pending_clipboard')
+      const pending = await invoke<ClipboardCapture | null>('take_pending_clipboard')
       if (pending !== null) receiveClipboardText(pending)
       if (!disposed) await appWindow.show()
       if (!disposed) await invoke('enable_edge_hide')
@@ -455,8 +456,9 @@ function App(): JSX.Element {
     const now = new Date().toISOString()
     const isEditing = dialog?.kind === 'edit' && dialog.itemId !== undefined
     const existing = isEditing ? [...pinned, ...history].find((item) => item.id === dialog.itemId) : undefined
+    const keepHtml = existing !== undefined && existing.value === draft.value && !draft.sensitive
     const nextItem: ClipItem = existing
-      ? { ...existing, ...draft, updatedAt: now }
+      ? { ...existing, ...draft, html: keepHtml ? existing.html ?? null : null, updatedAt: now }
       : { ...makeClipItem(draft.value, now), note: draft.note, sensitive: draft.sensitive }
 
     if (isEditing && existing) {
@@ -555,7 +557,7 @@ function App(): JSX.Element {
   async function copyItem(item: ClipItem): Promise<void> {
     try {
       if (desktop) {
-        await invoke('copy_text', { value: item.value, sensitive: item.sensitive })
+        await invoke('copy_text', { value: item.value, html: item.sensitive ? null : item.html ?? null, sensitive: item.sensitive })
       } else if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(item.value)
       } else {
@@ -687,7 +689,7 @@ function App(): JSX.Element {
     setIsDragging(true)
     if (!allowInternal) showToast('拖到目标输入位置，松手后松开 Alt；按 Esc 取消。')
     try {
-      const result = await invoke<PointerDragResult>('compatibility_drag', { value: item.value, sensitive: item.sensitive, allowInternal })
+      const result = await invoke<PointerDragResult>('compatibility_drag', { value: item.value, html: item.sensitive ? null : item.html ?? null, sensitive: item.sensitive, allowInternal })
       if (result.kind === 'pasted') showToast('已发送粘贴；系统剪贴板已更新。')
       if (result.kind === 'inside') {
         const target = cardAtPoint(result.x, result.y)
@@ -1049,7 +1051,7 @@ function App(): JSX.Element {
       {dialog?.kind === 'help' && (
         <Modal title="使用说明与限制" onClose={closeDialog}>
           <div className="help-content">
-            <p>复制文字后会自动出现在“最近复制”。拖动条目时只发送其实际值；备注不会被拖出。敏感内容在界面遮挡，但复制和拖放仍使用实际值。</p>
+            <p>复制文字后会自动出现在“最近复制”。从面板再次复制或直接拖动粘贴时，会把原来的超链接一起写回；普通拖动仍然只发送纯文本。改过正文或标为敏感后，只保留纯文本。备注不会被拖出。敏感内容在界面遮挡，但复制和拖放仍使用实际值。</p>
             <p>最近 100 条普通历史和常用条目都会跨重启保存，并使用 Windows 用户级 DPAPI 加密。深浅主题也会记住。敏感遮挡只影响显示，不改变实际值。</p>
             <p>将窗口拖到屏幕左、右或上边缘，鼠标移开后自动隐藏；移到留下的窄边即可展开。拖离边缘可取消贴边隐藏，托盘菜单“显示面板”也可展开。多屏之间的接缝不自动隐藏。</p>
             <p>从备注或内容预览处均可拖动；单击内容预览可查看详情。普通拖动需要目标支持纯文本拖放，Zed 等应用可能只接受文件拖放。</p>

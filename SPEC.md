@@ -54,12 +54,13 @@ interface ClipItem {
 ```
 
 - `value`：1～100,000 个 UTF-16 code unit，禁止空串。
+- `html`：可选。Windows `HTML Format` 原文，最多 500,000 字节，必须包含 `StartHTML:`，禁止空字符。缺省为无。界面不渲染这段 HTML。正文被修改、标为敏感，或之后以相同纯文本再次复制且没有 HTML 时，清空该字段。
 - `note`：最多 500 个 UTF-16 code unit。
 - `id`：非空，长度 ≤ 64。
 - 并排必须成对：同一 `pairId` 恰好两条，且左右侧各一；残缺对在读写时拆成独立条目。
 - 历史最多 100 条，常用最多 200 条。
 - 按 `value` 精确去重：历史里相同内容只留一条，再次复制则移到顶部。已在常用中的 `value` 不得再出现在历史。
-- 拖放与复制只传递 `value`，不传递 `note`。
+- 拖放与复制传递 `value`，不传递 `note`。普通拖放仍只有 `text/plain`。从面板复制，以及直接拖动粘贴发出的 Ctrl+V，在条目带有 `html` 且未标敏感时，同时写回 Unicode 文本和 `HTML Format`。
 - 敏感遮挡只影响显示（`••••••••••••`），存储、复制、拖放仍用原文。应用不自动识别密码。
 
 ### 3.2 设置
@@ -91,20 +92,20 @@ interface AppSettings {
 
 | 事件 | 方向 | 约定 |
 | --- | --- | --- |
-| `clipboard-text` | Rust → 前端 | 外部复制的文本 |
+| `clipboard-text` | Rust → 前端 | 外部复制：`{ text, html }`。`html` 为 `HTML Format`，没有则为空 |
 | `clipboard-error` / `runtime-error` | Rust → 前端 | 用户可见错误 |
 | `close-to-tray` | 关窗按钮 → 前端 | 弹出收起确认，不直接退出 |
 | `request-exit` | 托盘「退出」→ 前端 | 前端刷盘后调 `exit_app` |
 
 托盘「退出」：先保存展开位置，再发 `request-exit`；若 2 秒内进程仍在，强制 `exit(0)`。前端必须在初始化最早阶段监听该事件，避免监听尚未挂上就退不干净。
 
-`copy_text`：敏感条目用 `write_secret`，普通用 `write_text`。写入前登记自复制，5 秒内相同文本不进入历史。
+`copy_text`：敏感条目用 `write_secret`，只写纯文本。普通条目写 Unicode 文本；带有可用 `html` 时同时写 `HTML Format`。写入前登记自复制，5 秒内相同文本不进入历史。
 
 ## 5. 剪贴板监听
 
 - 使用 `WM_CLIPBOARDUPDATE`，禁止高频轮询。
-- 仅 Unicode 文本。超长文本报错，不入库。
-- 前端未就绪时，外部文本进 pending；`take_pending_clipboard` 只取一次，并标记前端已就绪。
+- 读取 Unicode 文本，并在同一次打开剪贴板时读取 `HTML Format`。没有 HTML 或 HTML 超限时仍收录纯文本。超长文本报错，不入库。
+- 前端未就绪时，外部文本和 HTML 一起进 pending；`take_pending_clipboard` 只取一次，并标记前端已就绪。
 - 暂停监听时丢弃新文本，不排队。
 
 ## 6. 窗口、贴边、毛玻璃

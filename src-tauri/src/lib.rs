@@ -60,8 +60,8 @@ fn save_window_geometry(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn take_pending_clipboard(state: tauri::State<'_, ClipboardState>) -> Result<Option<String>, String> {
-    state.take_pending_text()
+fn take_pending_clipboard(state: tauri::State<'_, ClipboardState>) -> Result<Option<clipboard::CapturedClipboard>, String> {
+    state.take_pending()
 }
 
 #[tauri::command]
@@ -69,16 +69,26 @@ fn copy_text(
     app: AppHandle,
     state: tauri::State<'_, ClipboardState>,
     value: String,
+    html: Option<String>,
     sensitive: bool,
 ) -> Result<(), String> {
     if value.is_empty() || value.encode_utf16().count() > 100_000 {
         return Err("待复制内容不能为空且不能超过 100,000 个字符。".to_owned());
     }
+    let html = (!sensitive).then_some(html).flatten().filter(|value| clipboard::usable_clipboard_html(value));
     state.expect_self_copy(value.clone())?;
     let result = if sensitive {
-        app.clipboard().write_secret(value)
+        app.clipboard().write_secret(value).map_err(|error| error.to_string())
     } else {
-        app.clipboard().write_text(value)
+        #[cfg(windows)]
+        {
+            clipboard::write_unicode_with_html(&value, html.as_deref())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = html;
+            app.clipboard().write_text(value).map_err(|error| error.to_string())
+        }
     };
     if let Err(error) = result {
         state.clear_self_copy();

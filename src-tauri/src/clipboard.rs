@@ -5,11 +5,25 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
+
+pub const MAX_HTML_BYTES: usize = 500_000;
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapturedClipboard {
+    pub text: String,
+    pub html: Option<String>,
+}
+
+pub fn usable_clipboard_html(html: &str) -> bool {
+    !html.is_empty() && html.len() <= MAX_HTML_BYTES && !html.contains('\0') && html.contains("StartHTML:")
+}
 
 struct ClipboardBuffer {
     expected_self_copy: Option<(String, Instant)>,
-    pending_text: Option<String>,
+    pending: Option<CapturedClipboard>,
     frontend_ready: bool,
 }
 
@@ -19,7 +33,7 @@ pub struct ClipboardState {
 
 impl Default for ClipboardState {
     fn default() -> Self {
-        Self { buffer: Mutex::new(ClipboardBuffer { expected_self_copy: None, pending_text: None, frontend_ready: false }) }
+        Self { buffer: Mutex::new(ClipboardBuffer { expected_self_copy: None, pending: None, frontend_ready: false }) }
     }
 }
 
@@ -35,10 +49,10 @@ impl ClipboardState {
         }
     }
 
-    fn record_external_text(&self, value: &str) -> Result<bool, String> {
+    fn record_external(&self, capture: &CapturedClipboard) -> Result<bool, String> {
         let mut buffer = self.buffer.lock().map_err(|_| "剪贴板状态不可用。".to_owned())?;
         let is_recent_self_copy = buffer.expected_self_copy.as_ref()
-            .is_some_and(|(expected, at)| expected == value && at.elapsed() <= Duration::from_secs(5));
+            .is_some_and(|(expected, at)| expected == &capture.text && at.elapsed() <= Duration::from_secs(5));
         if is_recent_self_copy {
             buffer.expected_self_copy = None;
             return Ok(false);
@@ -47,20 +61,20 @@ impl ClipboardState {
         if buffer.frontend_ready {
             Ok(true)
         } else {
-            buffer.pending_text = Some(value.to_owned());
+            buffer.pending = Some(capture.clone());
             Ok(false)
         }
     }
 
-    pub fn take_pending_text(&self) -> Result<Option<String>, String> {
+    pub fn take_pending(&self) -> Result<Option<CapturedClipboard>, String> {
         let mut buffer = self.buffer.lock().map_err(|_| "剪贴板状态不可用。".to_owned())?;
         buffer.frontend_ready = true;
-        Ok(buffer.pending_text.take())
+        Ok(buffer.pending.take())
     }
 
-    fn queue_undelivered_text(&self, value: String) {
+    fn queue_undelivered(&self, capture: CapturedClipboard) {
         if let Ok(mut buffer) = self.buffer.lock() {
-            buffer.pending_text = Some(value);
+            buffer.pending = Some(capture);
         }
     }
 }
@@ -71,11 +85,14 @@ mod windows_listener {
     use std::{ptr::null, slice};
     use tauri::Wry;
     use windows_sys::Win32::{
-        Foundation::{GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND},
+        Foundation::{GetLastError, GlobalFree, ERROR_CLASS_ALREADY_EXISTS, HWND},
         System::{
-            DataExchange::{AddClipboardFormatListener, CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard, RemoveClipboardFormatListener},
+            DataExchange::{
+                AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable,
+                OpenClipboard, RegisterClipboardFormatW, RemoveClipboardFormatListener, SetClipboardData,
+            },
             LibraryLoader::GetModuleHandleW,
-            Memory::{GlobalLock, GlobalSize, GlobalUnlock},
+            Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE},
             Ole::CF_UNICODETEXT,
         },
         UI::WindowsAndMessaging::{
@@ -153,13 +170,13 @@ mod windows_listener {
     unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> isize {
         if message == WM_CLIPBOARDUPDATE {
             if let Some(app) = APP_HANDLE.get() {
-                match read_unicode_text(hwnd) {
-                    Ok(Some(value)) => {
+                match read_capture(hwnd) {
+                    Ok(Some(capture)) => {
                         let state = app.state::<ClipboardState>();
-                        match state.record_external_text(&value) {
+                        match state.record_external(&capture) {
                             Ok(true) => {
-                                if app.emit("clipboard-text", value.clone()).is_err() {
-                                    state.queue_undelivered_text(value);
+                                if app.emit("clipboard-text", &capture).is_err() {
+                                    state.queue_undelivered(capture);
                                     emit_runtime_error("剪贴板内容未能发送到面板。".to_owned());
                                 }
                             }
@@ -176,7 +193,7 @@ mod windows_listener {
         DefWindowProcW(hwnd, message, wparam, lparam)
     }
 
-    fn read_unicode_text(hwnd: HWND) -> Result<Option<String>, String> {
+    fn read_capture(hwnd: HWND) -> Result<Option<CapturedClipboard>, String> {
         if unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT as u32) } == 0 {
             return Ok(None);
         }
@@ -184,19 +201,33 @@ mod windows_listener {
             // Another application may hold the clipboard briefly during a copy.
             return Ok(None);
         }
+        let text = match read_unicode_text_unlocked() {
+            Ok(value) => value,
+            Err(error) => {
+                unsafe { CloseClipboard() };
+                return Err(error);
+            }
+        };
+        let Some(text) = text else {
+            unsafe { CloseClipboard() };
+            return Ok(None);
+        };
+        let html = read_html_unlocked();
+        unsafe { CloseClipboard() };
+        Ok(Some(CapturedClipboard { text, html }))
+    }
+
+    fn read_unicode_text_unlocked() -> Result<Option<String>, String> {
         let handle = unsafe { GetClipboardData(CF_UNICODETEXT as u32) };
         if handle.is_null() {
-            unsafe { CloseClipboard() };
             return Err("无法读取系统剪贴板文字。".to_owned());
         }
         let byte_len = unsafe { GlobalSize(handle) };
         if byte_len == 0 || byte_len > MAX_TEXT_CHARS * 2 + 2 {
-            unsafe { CloseClipboard() };
             return Err("剪贴板文字超过单条 10 万字符限制。".to_owned());
         }
         let locked = unsafe { GlobalLock(handle) } as *const u16;
         if locked.is_null() {
-            unsafe { CloseClipboard() };
             return Err("无法读取系统剪贴板文字。".to_owned());
         }
         let units = unsafe { slice::from_raw_parts(locked, byte_len / 2) }
@@ -204,14 +235,96 @@ mod windows_listener {
             .take_while(|unit| **unit != 0)
             .copied()
             .collect::<Vec<_>>();
-        unsafe {
-            GlobalUnlock(handle);
-            CloseClipboard();
-        }
+        unsafe { GlobalUnlock(handle) };
         if units.len() > MAX_TEXT_CHARS {
             return Err("剪贴板文字超过单条 10 万字符限制。".to_owned());
         }
         Ok(Some(String::from_utf16_lossy(&units)))
+    }
+
+    fn read_html_unlocked() -> Option<String> {
+        let format = html_format_id();
+        if format == 0 || unsafe { IsClipboardFormatAvailable(format) } == 0 {
+            return None;
+        }
+        let handle = unsafe { GetClipboardData(format) };
+        if handle.is_null() {
+            return None;
+        }
+        let byte_len = unsafe { GlobalSize(handle) };
+        if byte_len == 0 || byte_len > MAX_HTML_BYTES + 1 {
+            return None;
+        }
+        let locked = unsafe { GlobalLock(handle) } as *const u8;
+        if locked.is_null() {
+            return None;
+        }
+        let bytes = unsafe { slice::from_raw_parts(locked, byte_len) };
+        let end = bytes.iter().position(|byte| *byte == 0).unwrap_or(bytes.len());
+        let html = String::from_utf8_lossy(&bytes[..end]).into_owned();
+        unsafe { GlobalUnlock(handle) };
+        usable_clipboard_html(&html).then_some(html)
+    }
+
+    fn html_format_id() -> u32 {
+        const NAME: &[u16] = &[72, 84, 77, 76, 32, 70, 111, 114, 109, 97, 116, 0];
+        unsafe { RegisterClipboardFormatW(NAME.as_ptr()) }
+    }
+
+    fn set_clipboard_bytes(format: u32, bytes: &[u8]) -> Result<(), String> {
+        let handle = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) };
+        if handle.is_null() {
+            return Err("无法分配剪贴板内存。".to_owned());
+        }
+        let locked = unsafe { GlobalLock(handle) };
+        if locked.is_null() {
+            unsafe { GlobalFree(handle) };
+            return Err("无法写入剪贴板内存。".to_owned());
+        }
+        unsafe {
+            ptr::copy_nonoverlapping(bytes.as_ptr(), locked.cast(), bytes.len());
+            GlobalUnlock(handle);
+            if SetClipboardData(format, handle).is_null() {
+                GlobalFree(handle);
+                return Err("无法写入系统剪贴板。".to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn write_unicode_with_html(text: &str, html: Option<&str>) -> Result<(), String> {
+        let mut units: Vec<u16> = text.encode_utf16().collect();
+        units.push(0);
+        let mut text_bytes = Vec::with_capacity(units.len() * 2);
+        for unit in units {
+            text_bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        let html_bytes = html.filter(|value| usable_clipboard_html(value)).map(|value| {
+            let mut bytes = value.as_bytes().to_vec();
+            bytes.push(0);
+            bytes
+        });
+        for _ in 0..8 {
+            if unsafe { OpenClipboard(ptr::null_mut()) } != 0 {
+                let result = (|| {
+                    if unsafe { EmptyClipboard() } == 0 {
+                        return Err("无法清空系统剪贴板。".to_owned());
+                    }
+                    set_clipboard_bytes(CF_UNICODETEXT as u32, &text_bytes)?;
+                    if let Some(bytes) = html_bytes.as_deref() {
+                        let format = html_format_id();
+                        if format != 0 {
+                            set_clipboard_bytes(format, bytes)?;
+                        }
+                    }
+                    Ok(())
+                })();
+                unsafe { CloseClipboard() };
+                return result;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        Err("无法打开系统剪贴板。".to_owned())
     }
 
     fn emit_clipboard_error(message: String) {
@@ -232,6 +345,11 @@ pub fn start_listener(app: AppHandle) -> Result<(), String> {
     windows_listener::start(app)
 }
 
+#[cfg(windows)]
+pub fn write_unicode_with_html(text: &str, html: Option<&str>) -> Result<(), String> {
+    windows_listener::write_unicode_with_html(text, html)
+}
+
 #[cfg(not(windows))]
 pub fn start_listener(_: AppHandle) -> Result<(), String> {
     Err("系统剪贴板事件监听目前仅支持 Windows。".to_owned())
@@ -245,18 +363,33 @@ mod tests {
     fn own_copy_is_suppressed_once_and_external_duplicates_are_available_for_frontend_deduplication() {
         let state = ClipboardState::default();
         assert!(state.expect_self_copy("fictional value".to_owned()).is_ok());
-        assert_eq!(state.record_external_text("fictional value").expect("state lock"), false);
-        assert_eq!(state.take_pending_text().expect("state lock"), None);
-        assert_eq!(state.record_external_text("fictional value").expect("state lock"), true);
-        assert_eq!(state.take_pending_text().expect("state lock"), None);
+        assert_eq!(state.record_external(&capture("fictional value", None)).expect("state lock"), false);
+        assert_eq!(state.take_pending().expect("state lock").map(|item| item.text), None);
+        assert_eq!(state.record_external(&capture("fictional value", None)).expect("state lock"), true);
+        assert_eq!(state.take_pending().expect("state lock").map(|item| item.text), None);
     }
 
     #[test]
-    fn startup_text_waits_until_frontend_is_listening() {
+    fn startup_text_waits_until_frontend_is_listening_and_keeps_html() {
         let state = ClipboardState::default();
-        assert_eq!(state.record_external_text("early fake text").expect("state lock"), false);
-        assert_eq!(state.take_pending_text().expect("state lock"), Some("early fake text".to_owned()));
-        assert_eq!(state.record_external_text("later fake text").expect("state lock"), true);
-        assert_eq!(state.take_pending_text().expect("state lock"), None);
+        let html = "Version:0.9\r\nStartHTML:0000000105\r\n<a href=\"https://example.test\">link</a>";
+        assert_eq!(state.record_external(&capture("early fake text", Some(html))).expect("state lock"), false);
+        let pending = state.take_pending().expect("state lock").expect("pending capture");
+        assert_eq!(pending.text, "early fake text");
+        assert_eq!(pending.html.as_deref(), Some(html));
+        assert_eq!(state.record_external(&capture("later fake text", None)).expect("state lock"), true);
+        assert!(state.take_pending().expect("state lock").is_none());
+    }
+
+    #[test]
+    fn clipboard_html_must_be_a_bounded_html_format_payload() {
+        assert!(super::usable_clipboard_html("Version:0.9\r\nStartHTML:0000000105\r\n"));
+        assert!(!super::usable_clipboard_html("https://example.test"));
+        assert!(!super::usable_clipboard_html("StartHTML:\0"));
+        assert!(!super::usable_clipboard_html(&format!("StartHTML:{}", "x".repeat(super::MAX_HTML_BYTES))));
+    }
+
+    fn capture(text: &str, html: Option<&str>) -> super::CapturedClipboard {
+        super::CapturedClipboard { text: text.to_owned(), html: html.map(str::to_owned) }
     }
 }

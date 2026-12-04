@@ -13,6 +13,7 @@ pub enum DragResult {
 pub async fn compatibility_drag(
     app: AppHandle,
     value: String,
+    html: Option<String>,
     sensitive: bool,
     allow_internal: bool,
 ) -> Result<DragResult, String> {
@@ -22,14 +23,14 @@ pub async fn compatibility_drag(
     #[cfg(windows)]
     {
         tauri::async_runtime::spawn_blocking(move || {
-            windows::run(app, value, sensitive, allow_internal)
+            windows::run(app, value, html, sensitive, allow_internal)
         })
         .await
         .map_err(|error| format!("兼容拖动失败：{error}"))?
     }
     #[cfg(not(windows))]
     {
-        let _ = (app, value, sensitive, allow_internal);
+        let _ = (app, value, html, sensitive, allow_internal);
         Err("兼容拖动仅支持 Windows。".to_owned())
     }
 }
@@ -60,10 +61,11 @@ mod windows {
                 VK_RWIN, VK_SHIFT,
             },
             WindowsAndMessaging::{
-                GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId,
-                IsWindowVisible, SetForegroundWindow, WindowFromPoint, GA_ROOT,
+                BringWindowToTop, GetAncestor, GetCursorPos, GetForegroundWindow,
+                GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow, WindowFromPoint, GA_ROOT,
             },
         },
+        System::Threading::{AttachThreadInput, GetCurrentThreadId},
     };
 
     static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -102,6 +104,54 @@ mod windows {
     }
     fn target_at(point: POINT) -> HWND {
         unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) }
+    }
+    fn root_window(hwnd: HWND) -> HWND {
+        if hwnd.is_null() {
+            return hwnd;
+        }
+        let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+        if root.is_null() { hwnd } else { root }
+    }
+    fn same_target(candidate: HWND, target: HWND) -> bool {
+        !target.is_null() && root_window(candidate) == root_window(target)
+    }
+    /// Teams and other large apps often become foreground after the 60ms check used to fail.
+    /// A later drop then succeeds because that first request has already completed.
+    fn activate_target(target: HWND) -> Result<(), String> {
+        unsafe {
+            let foreground = GetForegroundWindow();
+            let foreground_thread = GetWindowThreadProcessId(foreground, std::ptr::null_mut());
+            let current_thread = GetCurrentThreadId();
+            let attached = foreground_thread != 0
+                && foreground_thread != current_thread
+                && AttachThreadInput(current_thread, foreground_thread, 1) != 0;
+            SetForegroundWindow(target);
+            BringWindowToTop(target);
+            if attached {
+                AttachThreadInput(current_thread, foreground_thread, 0);
+            }
+        }
+        let deadline = Instant::now() + Duration::from_millis(500);
+        loop {
+            if same_target(unsafe { GetForegroundWindow() }, target) {
+                return Ok(());
+            }
+            if cancelled() || pressed(VK_LBUTTON) || modifiers_pressed() || !same_target(target_at(cursor()?), target) {
+                break;
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        Err("目标窗口未获得焦点，已取消粘贴。".to_owned())
+    }
+    fn drop_still_valid(target: HWND) -> Result<bool, String> {
+        Ok(same_target(unsafe { GetForegroundWindow() }, target)
+            && same_target(target_at(cursor()?), target)
+            && !cancelled()
+            && !modifiers_pressed()
+            && !pressed(VK_LBUTTON))
     }
     fn external_target(target: HWND) -> bool {
         let mut process = 0;
@@ -166,6 +216,7 @@ mod windows {
     pub fn run(
         app: AppHandle,
         value: String,
+        html: Option<String>,
         sensitive: bool,
         allow_internal: bool,
     ) -> Result<DragResult, String> {
@@ -234,43 +285,23 @@ mod windows {
         {
             return Ok(DragResult::Cancelled);
         }
-        unsafe {
-            SetForegroundWindow(target);
-        }
-        thread::sleep(Duration::from_millis(60));
-        if unsafe { GetForegroundWindow() } != target
-            || target_at(cursor()?) != target
-            || moved(drop_point, cursor()?, 6)
-            || cancelled()
-            || modifiers_pressed()
-            || pressed(VK_LBUTTON)
-        {
+        activate_target(target)?;
+        if !drop_still_valid(target)? {
             return Err("目标窗口未获得焦点，已取消粘贴。".to_owned());
         }
         send(&[mouse(MOUSEEVENTF_LEFTDOWN), mouse(MOUSEEVENTF_LEFTUP)])?;
         thread::sleep(Duration::from_millis(80));
-        if unsafe { GetForegroundWindow() } != target
-            || target_at(cursor()?) != target
-            || moved(drop_point, cursor()?, 6)
-            || cancelled()
-            || modifiers_pressed()
-            || pressed(VK_LBUTTON)
-        {
+        if !drop_still_valid(target)? {
             return Err("目标窗口或输入状态已改变，已取消粘贴。".to_owned());
         }
         crate::copy_text(
             app.clone(),
             app.state::<crate::clipboard::ClipboardState>(),
             value,
+            html,
             sensitive,
         )?;
-        if unsafe { GetForegroundWindow() } != target
-            || target_at(cursor()?) != target
-            || moved(drop_point, cursor()?, 6)
-            || cancelled()
-            || modifiers_pressed()
-            || pressed(VK_LBUTTON)
-        {
+        if !drop_still_valid(target)? {
             return Err("目标焦点已改变；内容已复制，请手动粘贴。".to_owned());
         }
         send(&[

@@ -19,8 +19,19 @@ describe('clipboard history', () => {
     vi.stubGlobal('crypto', { randomUUID: () => 'new-id' })
     const initial = [item('old', 'x')]
     const result = collectClipboardText(initial, '中\n A! ', 'now')
-    expect(result[0]).toMatchObject({ id: 'new-id', value: '中\n A! ', createdAt: 'now' })
+    expect(result[0]).toMatchObject({ id: 'new-id', value: '中\n A! ', createdAt: 'now', html: null })
     expect(collectClipboardText(result, '中\n A! ')).toBe(result)
+    vi.unstubAllGlobals()
+  })
+
+  it('keeps a hyperlink payload with the copied text and drops it when the same text is copied plain', () => {
+    vi.stubGlobal('crypto', { randomUUID: () => 'new-id' })
+    const html = 'Version:0.9\r\nStartHTML:0000000105\r\n<a href="https://example.test">规格</a>'
+    const captured = collectClipboardText([], '规格', 'now', html)
+    expect(captured[0]?.html).toBe(html)
+    const plain = collectClipboardText(captured, '规格', 'later', null)
+    expect(plain[0]?.html).toBeNull()
+    expect(collectClipboardText([], '规格', 'now', 'https://example.test')[0]?.html).toBeNull()
     vi.unstubAllGlobals()
   })
 
